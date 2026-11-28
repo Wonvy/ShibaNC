@@ -156,9 +156,40 @@ mod win_impl {
 
             let rendered = match &*guard {
                 SourceData::StreamBytes { bytes, ext_hint } => {
-                    shibanc_render::render_bytes_thumbnail_rgba(bytes, "preview", ext_hint, size)
+                    #[cfg(feature = "win7")]
+                    {
+                        shibanc_gcode::parse_bytes(bytes, "preview", ext_hint).map(|prog| {
+                            let opts = shibanc_render::RenderOptions::for_os_thumbnail(size);
+                            let rgba = shibanc_render::cpu_fallback::render_cpu_fallback(
+                                &prog, &opts, ext_hint,
+                            );
+                            (opts.width, opts.height, rgba)
+                        })
+                    }
+                    #[cfg(not(feature = "win7"))]
+                    {
+                        shibanc_render::render_bytes_thumbnail_rgba(bytes, "preview", ext_hint, size)
+                    }
                 }
-                SourceData::FilePath(path) => shibanc_render::render_file_thumbnail_rgba(path, size),
+                SourceData::FilePath(path) => {
+                    #[cfg(feature = "win7")]
+                    {
+                        shibanc_gcode::parse_file(path).map(|prog| {
+                            let ext = path
+                                .extension()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let opts = shibanc_render::RenderOptions::for_os_thumbnail(size);
+                            let rgba =
+                                shibanc_render::cpu_fallback::render_cpu_fallback(&prog, &opts, &ext);
+                            (opts.width, opts.height, rgba)
+                        })
+                    }
+                    #[cfg(not(feature = "win7"))]
+                    {
+                        shibanc_render::render_file_thumbnail_rgba(path, size)
+                    }
+                }
                 SourceData::None => return Err(windows::core::Error::from(E_FAIL)),
             };
             drop(guard);
@@ -303,6 +334,8 @@ mod win_impl {
         clsid_key
             .set_value("", &"ShibaNC 3D G-Code Thumbnail Provider")
             .map_err(|e| e.to_string())?;
+        // Allow Windows 7 Explorer to load per-user HKCU thumbnail DLL without failing in isolated dllhost.exe
+        let _ = clsid_key.set_value("DisableProcessIsolation", &1u32);
 
         let (inproc_key, _) = clsid_key
             .create_subkey("InprocServer32")

@@ -3727,12 +3727,13 @@ dependencies = [
 
 [[package]]
 name = "shibanc-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "image",
  "serde",
  "serde_json",
+ "shibanc-cam",
  "shibanc-gcode",
  "shibanc-render",
  "shibanc-thumb-win",
@@ -3744,8 +3745,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "shibanc-cam"
+version = "0.2.0"
+dependencies = [
+ "image",
+ "rayon",
+ "serde",
+ "serde_json",
+ "shibanc-gcode",
+]
+
+[[package]]
 name = "shibanc-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "image",
  "serde",
@@ -3759,7 +3771,7 @@ dependencies = [
 
 [[package]]
 name = "shibanc-ffi"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "shibanc-gcode",
  "shibanc-render",
@@ -3767,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "shibanc-gcode"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -3778,7 +3790,7 @@ dependencies = [
 
 [[package]]
 name = "shibanc-render"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -3794,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "shibanc-thumb-win"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "shibanc-gcode",
  "shibanc-render",

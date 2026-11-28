@@ -16,6 +16,7 @@ tauri-build = { version = "2.0", features = [] }
 
 [dependencies]
 shibanc-gcode = { path = "../../crates/shibanc-gcode" }
+shibanc-cam = { path = "../../crates/shibanc-cam" }
 shibanc-render = { path = "../../crates/shibanc-render" }
 shibanc-thumb-win = { path = "../../crates/shibanc-thumb-win" }
 tauri = { version = "2.1", features = [] }

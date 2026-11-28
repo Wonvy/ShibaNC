@@ -1096,13 +1096,23 @@ export class WebGl2Viewport implements ViewportEngine {
     if (isDisposed?.()) {
       throw new Error("WebGL2 init cancelled");
     }
-    const gl = canvas.getContext("webgl2", {
-      alpha: false,
-      antialias: true,
-      depth: true,
-      preserveDrawingBuffer: true,
-      powerPreference: "high-performance",
-    });
+    const gl =
+      canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: true,
+        depth: true,
+        preserveDrawingBuffer: true,
+        powerPreference: "high-performance",
+        failIfMajorPerformanceCaveat: false,
+      }) ||
+      canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: false,
+        depth: true,
+        preserveDrawingBuffer: true,
+        failIfMajorPerformanceCaveat: false,
+      }) ||
+      canvas.getContext("webgl2");
     if (!gl) {
       throw new Error("WebGL2 is not supported on this graphics driver");
     }
@@ -1895,12 +1905,22 @@ export class WebGl2Viewport implements ViewportEngine {
       const cvs = document.createElement("canvas");
       cvs.width = tw;
       cvs.height = th;
-      const tgl = cvs.getContext("webgl2", {
-        alpha: false,
-        antialias: true,
-        depth: true,
-        preserveDrawingBuffer: true,
-      });
+      const tgl =
+        cvs.getContext("webgl2", {
+          alpha: false,
+          antialias: true,
+          depth: true,
+          preserveDrawingBuffer: true,
+          failIfMajorPerformanceCaveat: false,
+        }) ||
+        cvs.getContext("webgl2", {
+          alpha: false,
+          antialias: false,
+          depth: true,
+          preserveDrawingBuffer: true,
+          failIfMajorPerformanceCaveat: false,
+        }) ||
+        cvs.getContext("webgl2");
       if (!tgl) return "";
       this.thumbCanvas = cvs;
       this.thumbGl = tgl;

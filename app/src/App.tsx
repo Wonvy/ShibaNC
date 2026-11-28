@@ -5,10 +5,16 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   ChevronLeft,
   ChevronRight,
+  Compass,
+  Download,
+  Eye,
+  FileUp,
   Moon,
   Pause,
   Play,
   RotateCcw,
+  Send,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -23,6 +29,7 @@ import {
   ToolSpec,
 } from "./types";
 import { createViewportEngine, ViewportEngine } from "./gpu/WebGpuViewport";
+import { extractPlungePoints, PlungePoint } from "./gpu/plungePoints";
 import {
   lookAtRh,
   mulMat4,
@@ -35,6 +42,7 @@ import { GcodePanel } from "./components/GcodePanel";
 import { LanguageMenu } from "./components/LanguageMenu";
 import { MaterialSelect } from "./components/MaterialSelect";
 import { MeasureOverlay, MeasurementPair } from "./components/MeasureOverlay";
+import { PlungeOverlay } from "./components/PlungeOverlay";
 import {
   AuxPaneState,
   buildActivePanes,
@@ -49,6 +57,36 @@ import { StockDiagram } from "./components/StockDiagram";
 import { ToolSelect } from "./components/ToolSelect";
 import { VersionUpdateMenu } from "./components/VersionUpdateMenu";
 import { ViewCube } from "./components/ViewCube";
+import { CamCanvas2D } from "./components/cam/CamCanvas2D";
+import { CamInspectorPanel } from "./components/cam/CamInspectorPanel";
+import { CamSidebar } from "./components/cam/CamSidebar";
+import {
+  CamGenerateResultDto,
+  CamLayer,
+  CamOperation,
+  CamProject,
+  LAYER_PRESET_COLORS,
+  OperationKind,
+  PostPreset,
+  createDefaultOperation,
+  createInitialCamProject,
+  mergeOperations,
+} from "./cam/types";
+import { buildCamProjectInBrowser, WebCamBuildResult } from "./cam/webCamFallback";
+import {
+  parseDwgBuffer,
+  parseDxfText,
+  parseSvgText,
+} from "./cam/vectorImport";
+import {
+  AlignMode,
+  LayerTransformAction,
+  alignPathsToStock,
+  applyLayerTransform,
+  arrayLayerPaths,
+  autoCloseAndJoinPaths,
+  distributeLayerPaths,
+} from "./cam/vectorTools";
 import { useI18n } from "./i18n/I18nContext";
 import {
   generateWebSampleText,
@@ -311,11 +349,13 @@ export const App: React.FC = () => {
   tRef.current = t;
 
   const topbarRef = useRef<HTMLElement | null>(null);
+  const centerStageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const vpRef = useRef<ViewportEngine | null>(null);
   const webFileInputRef = useRef<HTMLInputElement | null>(null);
   const webFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const camVectorInputRef = useRef<HTMLInputElement | null>(null);
   const tweenRafRef = useRef<number>(0);
   const cutterTweenRafRef = useRef<number>(0);
   const renderRafRef = useRef<number>(0);
@@ -331,6 +371,29 @@ export const App: React.FC = () => {
     return Number.isFinite(v) && v >= 220 && v <= 560 ? v : 292;
   });
   const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
+
+  // Top-level Major Workspace Tabs ("preview" | "cam")
+  const [activeWorkspace, setActiveWorkspace] = useState<"preview" | "cam">("preview");
+
+  // CAM Studio Workspace State
+  const [camProject, setCamProject] = useState<CamProject>(() => createInitialCamProject());
+  const [camUndoStack, setCamUndoStack] = useState<CamProject[]>([]);
+  const [camSelectedOpId, setCamSelectedOpId] = useState<string>(() => "");
+  const [camSelectedLayerId, setCamSelectedLayerId] = useState<string>(() => "");
+  const [camSelectedPathKeys, setCamSelectedPathKeys] = useState<string[]>([]);
+  const [camCheckedOpIds, setCamCheckedOpIds] = useState<string[]>([]);
+  const [camPreviewScope, setCamPreviewScope] = useState<"all" | "checked" | "single">("all");
+  const [camResult, setCamResult] = useState<CamGenerateResultDto | null>(null);
+  const [camShowGrid, setCamShowGrid] = useState<boolean>(true);
+  const [camShowPaths, setCamShowPaths] = useState<boolean>(true);
+  const [camShowOrder, setCamShowOrder] = useState<boolean>(true);
+  const [camViewMode, setCamViewMode] = useState<"2d" | "split" | "3d">("split");
+  const [camSplitX, setCamSplitX] = useState<number>(0.5);
+  const [resizingCamSplit, setResizingCamSplit] = useState<boolean>(false);
+  const [camBusy, setCamBusy] = useState<boolean>(false);
+  const [camXyOrigin, setCamXyOrigin] = useState<"center" | "corner">("corner");
+  const [camZDatum, setCamZDatum] = useState<"top" | "bottom">("top");
+  const webCamResultRef = useRef<WebCamBuildResult | null>(null);
 
   // Left Sidebar Tabs ("params" | "files") & Loaded Toolpath Files
   const [leftTab, setLeftTab] = useState<"params" | "files">("params");
@@ -386,7 +449,7 @@ export const App: React.FC = () => {
     max: [42, 42, 0],
     inferred: true,
   });
-  const [xyOriginMode, setXyOriginMode] = useState<"center" | "corner">("center");
+  const [xyOriginMode, setXyOriginMode] = useState<"center" | "corner">("corner");
   const [zDatumAnchor, setZDatumAnchor] = useState<"top" | "bottom">("top");
   const [tool, setTool] = useState<ToolSpec>({
     id: 1,
@@ -406,6 +469,11 @@ export const App: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<"solid" | "toolpath" | "both">("solid");
   const [showRapids, setShowRapids] = useState<boolean>(true);
+  const [showPlunges, setShowPlunges] = useState<boolean>(true);
+  const [showSeqOrder, setShowSeqOrder] = useState<boolean>(false);
+  const [plungePoints, setPlungePoints] = useState<PlungePoint[]>([]);
+  const [activePlungeIndex, setActivePlungeIndex] = useState<number | null>(null);
+  const [, setViewportResizeTick] = useState<number>(0);
   const [showCutter, setShowCutter] = useState<boolean>(true);
   const [showFloor, setShowFloor] = useState<boolean>(true);
   const [showGcodePanel, setShowGcodePanel] = useState<boolean>(true);
@@ -455,6 +523,8 @@ export const App: React.FC = () => {
       if (vpRef.current) {
         vpRef.current.uploadSegments(rawBuf);
       }
+      setPlungePoints(extractPlungePoints(rawBuf));
+      setActivePlungeIndex(null);
       setProgram(dto);
       setStock(dto.stock);
       const initXy: "center" | "corner" =
@@ -920,7 +990,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     const el = viewportRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => requestRender());
+    const ro = new ResizeObserver(() => {
+      requestRender();
+      setViewportResizeTick((v) => v + 1);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, [requestRender]);
@@ -989,15 +1062,13 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [measureMode, pendingP1]);
 
-  // Zero-lag synchronous 3D -> 2D CSS projection matching active sub-viewport camera matrices
-  const projectWorldPoint = useCallback(
-    (pt: [number, number, number]) => {
+  // Zero-lag synchronous 3D -> 2D CSS projection matching any sub-viewport camera matrix
+  const projectWorldInPane = useCallback(
+    (pane: PaneDescriptor, pt: [number, number, number]) => {
       const cvs = canvasRef.current;
       if (!cvs) return { x: -9999, y: -9999, visible: false };
       const cw = Math.max(cvs.clientWidth, 1);
       const ch = Math.max(cvs.clientHeight, 1);
-      const pane =
-        activePanes.find((ap) => ap.paneId === activePaneId) ?? activePanes[0];
       const [rx, ry, rw, rh] = pane.rect;
       const pw = Math.max(rw * cw, 1);
       const ph = Math.max(rh * ch, 1);
@@ -1043,8 +1114,26 @@ export const App: React.FC = () => {
         visible: sp.visible && inBounds,
       };
     },
-    [stock, activePanes, activePaneId]
+    [stock]
   );
+
+  const projectWorldPoint = useCallback(
+    (pt: [number, number, number]) => {
+      const pane =
+        activePanes.find((ap) => ap.paneId === activePaneId) ?? activePanes[0];
+      return projectWorldInPane(pane, pt);
+    },
+    [activePanes, activePaneId, projectWorldInPane]
+  );
+
+  const handleSelectPlunge = useCallback((pt: PlungePoint) => {
+    cancelAnimationFrame(cutterTweenRafRef.current);
+    setCutterOverride(null);
+    setIsPlaying(false);
+    setActiveSegs(pt.segmentIndex);
+    setActivePlungeIndex(pt.index);
+    setShowGcodePanel(true);
+  }, []);
 
   const findPaneAtCss = useCallback(
     (localX: number, localY: number): PaneDescriptor => {
@@ -1857,6 +1946,1413 @@ export const App: React.FC = () => {
     animateCutterToOrigin(stock, xyOriginMode, anchor);
   };
 
+  // Keep CAM selectedOpId valid and trigger 3D redraw when switching back to Preview
+  useEffect(() => {
+    if (!camSelectedOpId && camProject.operations.length > 0) {
+      setCamSelectedOpId(camProject.operations[0].id);
+    }
+  }, [camProject.operations, camSelectedOpId]);
+
+  useEffect(() => {
+    if (activeWorkspace === "preview") {
+      requestRender();
+    }
+  }, [activeWorkspace, requestRender]);
+
+  // Global Ctrl+1 / Ctrl+2 workspace tab switching
+  useEffect(() => {
+    const onWorkspaceKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        if (e.key === "1") {
+          e.preventDefault();
+          setActiveWorkspace("preview");
+        } else if (e.key === "2") {
+          e.preventDefault();
+          setActiveWorkspace("cam");
+        }
+      }
+    };
+    window.addEventListener("keydown", onWorkspaceKey);
+    return () => window.removeEventListener("keydown", onWorkspaceKey);
+  }, []);
+
+  const handleCamAddOp = useCallback(
+    (kind: OperationKind) => {
+      setCamProject((prev) => {
+        // If user has CAD-selected specific contours, bind the new operation directly to those selected contours!
+        let selectedPaths: [number, number][][] = [];
+        let selLayerId = "";
+        if (camSelectedPathKeys.length > 0 && kind !== "relief_raster") {
+          for (const key of camSelectedPathKeys) {
+            const [lid, idxStr] = key.split("::");
+            const layer = prev.layers.find((l) => l.id === lid);
+            const idx = parseInt(idxStr, 10);
+            if (layer && layer.paths[idx]) {
+              selectedPaths.push(
+                layer.paths[idx].map(([x, y]) => [x, y] as [number, number])
+              );
+              if (!selLayerId) selLayerId = layer.id;
+            }
+          }
+        }
+
+        const targetLayer =
+          (selLayerId ? prev.layers.find((l) => l.id === selLayerId) : undefined) ??
+          prev.layers.find((l) => l.id === camSelectedLayerId) ??
+          prev.layers.find((l) => l.visible && l.paths.length > 0) ??
+          prev.layers[0];
+        const layerId = targetLayer?.id ?? "layer_default";
+        const initialPaths =
+          selectedPaths.length > 0
+            ? selectedPaths
+            : targetLayer
+            ? targetLayer.paths
+            : [];
+        const nextOp = createDefaultOperation(
+          kind,
+          prev.operations.length + 1,
+          layerId,
+          initialPaths
+        );
+        if (selectedPaths.length > 0) {
+          nextOp.asset_label = `${selectedPaths.length} selected paths`;
+          nextOp.name = `${targetLayer?.name ?? "Selected"} (${selectedPaths.length})`;
+        } else if (targetLayer) {
+          nextOp.asset_label = `${targetLayer.source_file || "CAD"} (${targetLayer.name})`;
+          if (kind !== "relief_raster") {
+            nextOp.name = `${targetLayer.name}`;
+          }
+        }
+        setCamSelectedOpId(nextOp.id);
+        return {
+          ...prev,
+          post_preset: kind === "relief_raster" ? "relief_tap" : prev.post_preset,
+          operations: [...prev.operations, nextOp],
+        };
+      });
+    },
+    [camSelectedLayerId, camSelectedPathKeys]
+  );
+
+  const handleCamAddLayer = useCallback(() => {
+    setCamProject((prev) => {
+      const idx = prev.layers.length;
+      const color = LAYER_PRESET_COLORS[idx % LAYER_PRESET_COLORS.length];
+      const nextLayer: CamLayer = {
+        id: `layer_${Date.now().toString(36)}_${idx}`,
+        name: `Layer ${idx + 1}`,
+        color,
+        visible: true,
+        locked: false,
+        paths: [],
+        closed: true,
+      };
+      setCamSelectedLayerId(nextLayer.id);
+      return { ...prev, layers: [...prev.layers, nextLayer] };
+    });
+  }, []);
+
+  const handleCamUpdateLayer = useCallback(
+    (id: string, updater: (layer: CamLayer) => CamLayer) => {
+      setCamProject((prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) => (l.id === id ? updater(l) : l)),
+      }));
+    },
+    []
+  );
+
+  const handleCamDeleteLayer = useCallback((id: string) => {
+    setCamProject((prev) => {
+      if (prev.layers.length <= 1) return prev;
+      const remaining = prev.layers.filter((l) => l.id !== id);
+      const fallbackId = remaining[0].id;
+      return {
+        ...prev,
+        layers: remaining,
+        operations: prev.operations.map((o) =>
+          o.layer_id === id ? { ...o, layer_id: fallbackId } : o
+        ),
+      };
+    });
+  }, []);
+
+  const handleCamBindOpToLayer = useCallback(
+    (opId: string, layerId: string) => {
+      setCamProject((prev) => {
+        const layer = prev.layers.find((l) => l.id === layerId);
+        const collected: [number, number][][] = layer
+          ? layer.paths.map((p) => p.map(([x, y]) => [x, y] as [number, number]))
+          : [];
+        if (layer) {
+          showToast(
+            tRef.current("cam.toast.boundToLayer", {
+              layer: layer.name,
+              count: collected.length,
+            })
+          );
+        }
+        return {
+          ...prev,
+          operations: prev.operations.map((o) =>
+            o.id === opId
+              ? {
+                  ...o,
+                  layer_id: layerId,
+                  asset_label: layer ? `Layer: ${layer.name}` : o.asset_label,
+                  shape: {
+                    kind: "polylines",
+                    paths: collected,
+                    closed: layer ? layer.closed : o.kind !== "drill",
+                  },
+                }
+              : o
+          ),
+        };
+      });
+    },
+    [showToast]
+  );
+
+  const handleCamTranslateLayerPaths = useCallback(
+    (layerId: string, dx: number, dy: number) => {
+      setCamProject((prev) => {
+        const shift = (paths: [number, number][][]) =>
+          paths.map((p) =>
+            p.map(
+              ([px, py]) =>
+                [Number((px + dx).toFixed(3)), Number((py + dy).toFixed(3))] as [
+                  number,
+                  number
+                ]
+            )
+          );
+        return {
+          ...prev,
+          layers: prev.layers.map((l) =>
+            l.id === layerId ? { ...l, paths: shift(l.paths) } : l
+          ),
+          operations: prev.operations.map((o) =>
+            o.layer_id === layerId && o.shape.kind === "polylines"
+              ? { ...o, shape: { ...o.shape, paths: shift(o.shape.paths) } }
+              : o
+          ),
+        };
+      });
+    },
+    []
+  );
+
+  const pushCamUndo = useCallback((snapshot: CamProject) => {
+    setCamUndoStack((prev) => [...prev.slice(-19), snapshot]);
+  }, []);
+
+  const handleCamUndo = useCallback(() => {
+    setCamUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setCamProject(last);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const handleCamTranslateSelectedPaths = useCallback(
+    (keys: string[], dx: number, dy: number, recordUndo = false) => {
+      if (keys.length === 0) return;
+      const byLayer = new Map<string, Set<number>>();
+      for (const k of keys) {
+        const [lid, idxStr] = k.split("::");
+        const idx = parseInt(idxStr, 10);
+        if (!Number.isFinite(idx)) continue;
+        const set = byLayer.get(lid) ?? new Set<number>();
+        set.add(idx);
+        byLayer.set(lid, set);
+      }
+      setCamProject((prev) => {
+        if (recordUndo) pushCamUndo(prev);
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            const idxs = byLayer.get(l.id);
+            if (!idxs || l.locked) return l;
+            return {
+              ...l,
+              paths: l.paths.map((p, pi) =>
+                idxs.has(pi)
+                  ? p.map(
+                      ([px, py]) =>
+                        [Number((px + dx).toFixed(3)), Number((py + dy).toFixed(3))] as [
+                          number,
+                          number
+                        ]
+                    )
+                  : p
+              ),
+            };
+          }),
+        };
+      });
+    },
+    [pushCamUndo]
+  );
+
+  const handleCamTranslateSelectedVertices = useCallback(
+    (vertexKeys: string[], dx: number, dy: number, recordUndo = false) => {
+      if (vertexKeys.length === 0) return;
+      const byLayerPath = new Map<string, Map<number, Set<number>>>();
+      for (const k of vertexKeys) {
+        const [lid, piStr, viStr] = k.split("::");
+        const pi = parseInt(piStr, 10);
+        const vi = parseInt(viStr, 10);
+        if (!Number.isFinite(pi) || !Number.isFinite(vi)) continue;
+        const pMap = byLayerPath.get(lid) ?? new Map<number, Set<number>>();
+        const vSet = pMap.get(pi) ?? new Set<number>();
+        vSet.add(vi);
+        pMap.set(pi, vSet);
+        byLayerPath.set(lid, pMap);
+      }
+      setCamProject((prev) => {
+        if (recordUndo) pushCamUndo(prev);
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            const pMap = byLayerPath.get(l.id);
+            if (!pMap || l.locked) return l;
+            return {
+              ...l,
+              paths: l.paths.map((pts, pi) => {
+                const vSet = pMap.get(pi);
+                if (!vSet || pts.length === 0) return pts;
+                // Keep closed polyline start/end seam welded together
+                const lastIdx = pts.length - 1;
+                const isClosedSeam =
+                  pts.length >= 3 &&
+                  Math.hypot(pts[0][0] - pts[lastIdx][0], pts[0][1] - pts[lastIdx][1]) <= 0.05;
+                const effectiveSet = new Set<number>(vSet);
+                if (isClosedSeam) {
+                  if (effectiveSet.has(0)) effectiveSet.add(lastIdx);
+                  if (effectiveSet.has(lastIdx)) effectiveSet.add(0);
+                }
+                return pts.map(([px, py], vi) =>
+                  effectiveSet.has(vi)
+                    ? ([Number((px + dx).toFixed(3)), Number((py + dy).toFixed(3))] as [
+                        number,
+                        number
+                      ])
+                    : ([px, py] as [number, number])
+                );
+              }),
+            };
+          }),
+        };
+      });
+    },
+    [pushCamUndo]
+  );
+
+  const handleCamDeleteSelectedVertices = useCallback(
+    (vertexKeys: string[]) => {
+      if (vertexKeys.length === 0) return;
+      const byLayerPath = new Map<string, Map<number, Set<number>>>();
+      for (const k of vertexKeys) {
+        const [lid, piStr, viStr] = k.split("::");
+        const pi = parseInt(piStr, 10);
+        const vi = parseInt(viStr, 10);
+        if (!Number.isFinite(pi) || !Number.isFinite(vi)) continue;
+        const pMap = byLayerPath.get(lid) ?? new Map<number, Set<number>>();
+        const vSet = pMap.get(pi) ?? new Set<number>();
+        vSet.add(vi);
+        pMap.set(pi, vSet);
+        byLayerPath.set(lid, pMap);
+      }
+      setCamProject((prev) => {
+        pushCamUndo(prev);
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            const pMap = byLayerPath.get(l.id);
+            if (!pMap || l.locked) return l;
+            return {
+              ...l,
+              paths: l.paths.map((pts, pi) => {
+                const vSet = pMap.get(pi);
+                if (!vSet || pts.length <= 2) return pts;
+                const lastIdx = pts.length - 1;
+                const isClosedSeam =
+                  pts.length >= 4 &&
+                  Math.hypot(pts[0][0] - pts[lastIdx][0], pts[0][1] - pts[lastIdx][1]) <= 0.05;
+                const kept = pts.filter((_, vi) => !vSet.has(vi));
+                if (kept.length < 2) return pts;
+                if (isClosedSeam && (vSet.has(0) || vSet.has(lastIdx)) && kept.length >= 3) {
+                  return [...kept, [kept[0][0], kept[0][1]] as [number, number]];
+                }
+                return kept;
+              }),
+            };
+          }),
+        };
+      });
+    },
+    [pushCamUndo]
+  );
+
+  const handleCamBindOpToSelectedPaths = useCallback(
+    (opId: string) => {
+      if (camSelectedPathKeys.length === 0) {
+        showToast(tRef.current("cam.geomBind.pickHint"));
+        return;
+      }
+      setCamProject((prev) => {
+        const picked: [number, number][][] = [];
+        let firstLayerId = "";
+        for (const k of camSelectedPathKeys) {
+          const [lid, idxStr] = k.split("::");
+          const idx = parseInt(idxStr, 10);
+          const layer = prev.layers.find((l) => l.id === lid);
+          if (layer && layer.paths[idx]) {
+            picked.push(layer.paths[idx].map(([x, y]) => [x, y] as [number, number]));
+            if (!firstLayerId) firstLayerId = layer.id;
+          }
+        }
+        if (picked.length === 0) return prev;
+        return {
+          ...prev,
+          operations: prev.operations.map((o) =>
+            o.id === opId
+              ? {
+                  ...o,
+                  layer_id: firstLayerId || o.layer_id,
+                  asset_label: tRef.current("cam.geomBind.bound", { count: picked.length }),
+                  shape: {
+                    kind: "polylines",
+                    paths: picked,
+                    closed: o.kind !== "profile" || true,
+                  },
+                }
+              : o
+          ),
+        };
+      });
+      showToast(tRef.current("cam.toast.boundSelected", { count: camSelectedPathKeys.length }));
+    },
+    [camSelectedPathKeys, showToast]
+  );
+
+  const handleCamMoveSelectedPathsToLayer = useCallback(
+    (keys: string[], toLayerId: string) => {
+      if (keys.length === 0) return;
+      setCamProject((prev) => {
+        const dst = prev.layers.find((l) => l.id === toLayerId);
+        if (!dst) return prev;
+        pushCamUndo(prev);
+        const byLayer = new Map<string, Set<number>>();
+        for (const k of keys) {
+          const [lid, idxStr] = k.split("::");
+          const idx = parseInt(idxStr, 10);
+          if (!Number.isFinite(idx) || lid === toLayerId) continue;
+          const set = byLayer.get(lid) ?? new Set<number>();
+          set.add(idx);
+          byLayer.set(lid, set);
+        }
+        const moved: [number, number][][] = [];
+        const movedGroups: (string | null)[] = [];
+        const nextLayers = prev.layers.map((l) => {
+          const idxs = byLayer.get(l.id);
+          if (!idxs) return l;
+          const kept: [number, number][][] = [];
+          const keptGroups: (string | null)[] = [];
+          l.paths.forEach((p, pi) => {
+            const g = l.pathGroups?.[pi] ?? null;
+            if (idxs.has(pi)) {
+              moved.push(p);
+              movedGroups.push(g);
+            } else {
+              kept.push(p);
+              keptGroups.push(g);
+            }
+          });
+          return { ...l, paths: kept, pathGroups: keptGroups };
+        });
+        if (moved.length === 0) return prev;
+        showToast(tRef.current("cam.toast.movedToLayer", { layer: dst.name }));
+        setCamSelectedPathKeys([]);
+        return {
+          ...prev,
+          layers: nextLayers.map((l) =>
+            l.id === toLayerId
+              ? {
+                  ...l,
+                  paths: [...l.paths, ...moved],
+                  pathGroups: [
+                    ...(l.pathGroups ?? l.paths.map(() => null)),
+                    ...movedGroups,
+                  ],
+                }
+              : l
+          ),
+        };
+      });
+    },
+    [pushCamUndo, showToast]
+  );
+
+  const handleCamGroupSelectedPaths = useCallback(
+    (keys: string[]) => {
+      if (keys.length < 2) return;
+      const gid = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const byLayer = new Map<string, Set<number>>();
+      for (const k of keys) {
+        const [lid, idxStr] = k.split("::");
+        const idx = parseInt(idxStr, 10);
+        if (!Number.isFinite(idx)) continue;
+        const set = byLayer.get(lid) ?? new Set<number>();
+        set.add(idx);
+        byLayer.set(lid, set);
+      }
+      setCamProject((prev) => {
+        pushCamUndo(prev);
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            const idxs = byLayer.get(l.id);
+            if (!idxs || l.locked) return l;
+            const nextGroups = l.paths.map((_, pi) =>
+              idxs.has(pi) ? gid : l.pathGroups?.[pi] ?? null
+            );
+            return { ...l, pathGroups: nextGroups };
+          }),
+        };
+      });
+      showToast(tRef.current("cam.toast.grouped", { count: keys.length }));
+    },
+    [pushCamUndo, showToast]
+  );
+
+  const handleCamUngroupSelectedPaths = useCallback(
+    (keys: string[]) => {
+      if (keys.length === 0) return;
+      setCamProject((prev) => {
+        // Collect all groupIds touched by the selected keys
+        const targetGids = new Set<string>();
+        const directByLayer = new Map<string, Set<number>>();
+        for (const k of keys) {
+          const [lid, idxStr] = k.split("::");
+          const idx = parseInt(idxStr, 10);
+          if (!Number.isFinite(idx)) continue;
+          const set = directByLayer.get(lid) ?? new Set<number>();
+          set.add(idx);
+          directByLayer.set(lid, set);
+          const layer = prev.layers.find((l) => l.id === lid);
+          const g = layer?.pathGroups?.[idx];
+          if (g) targetGids.add(g);
+        }
+        if (targetGids.size === 0) return prev;
+        pushCamUndo(prev);
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            if (!l.pathGroups) return l;
+            let changed = false;
+            const idxs = directByLayer.get(l.id);
+            const nextGroups = l.pathGroups.map((g, pi) => {
+              if ((g && targetGids.has(g)) || (idxs && idxs.has(pi))) {
+                changed = true;
+                return null;
+              }
+              return g;
+            });
+            return changed ? { ...l, pathGroups: nextGroups } : l;
+          }),
+        };
+      });
+      showToast(tRef.current("cam.toast.ungrouped"));
+    },
+    [pushCamUndo, showToast]
+  );
+
+  const handleCamDeleteSelectedPaths = useCallback(
+    (keys: string[]) => {
+      if (keys.length === 0) return;
+      setCamProject((prev) => {
+        pushCamUndo(prev);
+        const byLayer = new Map<string, Set<number>>();
+        for (const k of keys) {
+          const [lid, idxStr] = k.split("::");
+          const idx = parseInt(idxStr, 10);
+          if (!Number.isFinite(idx)) continue;
+          const set = byLayer.get(lid) ?? new Set<number>();
+          set.add(idx);
+          byLayer.set(lid, set);
+        }
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            const idxs = byLayer.get(l.id);
+            if (!idxs || l.locked) return l;
+            return {
+              ...l,
+              paths: l.paths.filter((_, pi) => !idxs.has(pi)),
+              pathGroups: l.pathGroups
+                ? l.pathGroups.filter((_, pi) => !idxs.has(pi))
+                : undefined,
+            };
+          }),
+        };
+      });
+      setCamSelectedPathKeys([]);
+    },
+    [pushCamUndo]
+  );
+
+  const mutateSelectedLayerPaths = useCallback(
+    (
+      fn: (
+        paths: [number, number][][],
+        proj: CamProject
+      ) => [number, number][][]
+    ) => {
+      setCamProject((prev) => {
+        // Transform ALL selected/grouped paths together around their shared bounding box
+        if (camSelectedPathKeys.length > 0) {
+          const slots: { layerId: string; origIdx: number }[] = [];
+          const pickedAll: [number, number][][] = [];
+          for (const k of camSelectedPathKeys) {
+            const [lid, idxStr] = k.split("::");
+            const idx = parseInt(idxStr, 10);
+            if (!Number.isFinite(idx)) continue;
+            const layer = prev.layers.find((l) => l.id === lid);
+            if (!layer || layer.locked || !layer.paths[idx]) continue;
+            slots.push({ layerId: lid, origIdx: idx });
+            pickedAll.push(layer.paths[idx]);
+          }
+          if (pickedAll.length === 0) return prev;
+          pushCamUndo(prev);
+          const transformed = fn(pickedAll, prev);
+          if (transformed.length === pickedAll.length) {
+            const updates = new Map<string, Map<number, [number, number][]>>();
+            slots.forEach((s, k) => {
+              const m = updates.get(s.layerId) ?? new Map<number, [number, number][]>();
+              m.set(s.origIdx, transformed[k]);
+              updates.set(s.layerId, m);
+            });
+            return {
+              ...prev,
+              layers: prev.layers.map((l) => {
+                const m = updates.get(l.id);
+                if (!m) return l;
+                const copy = [...l.paths];
+                m.forEach((pt, idx) => {
+                  copy[idx] = pt;
+                });
+                return { ...l, paths: copy };
+              }),
+            };
+          }
+          // Array expanded path count (multiple copies of slots) -> append each copy back to its original layer
+          const copiesPerSlot = Math.floor(transformed.length / pickedAll.length);
+          const extrasByLayer = new Map<string, [number, number][][]>();
+          const replaceByLayer = new Map<string, Map<number, [number, number][]>>();
+          for (let ci = 0; ci < copiesPerSlot; ci++) {
+            for (let si = 0; si < slots.length; si++) {
+              const pt = transformed[ci * slots.length + si];
+              const s = slots[si];
+              if (ci === 0) {
+                const m = replaceByLayer.get(s.layerId) ?? new Map<number, [number, number][]>();
+                m.set(s.origIdx, pt);
+                replaceByLayer.set(s.layerId, m);
+              } else {
+                const arr = extrasByLayer.get(s.layerId) ?? [];
+                arr.push(pt);
+                extrasByLayer.set(s.layerId, arr);
+              }
+            }
+          }
+          return {
+            ...prev,
+            layers: prev.layers.map((l) => {
+              const rep = replaceByLayer.get(l.id);
+              const ext = extrasByLayer.get(l.id);
+              if (!rep && !ext) return l;
+              const copy = [...l.paths];
+              rep?.forEach((pt, idx) => {
+                copy[idx] = pt;
+              });
+              const nextPaths = ext ? [...copy, ...ext] : copy;
+              const nextGroups = l.pathGroups
+                ? [...l.pathGroups, ...(ext ? ext.map(() => null) : [])]
+                : undefined;
+              return { ...l, paths: nextPaths, pathGroups: nextGroups };
+            }),
+          };
+        }
+
+        const target =
+          prev.layers.find((l) => l.id === camSelectedLayerId && l.paths.length > 0) ??
+          prev.layers.find((l) => l.visible && l.paths.length > 0);
+        if (!target) return prev;
+        pushCamUndo(prev);
+        const nextPaths = fn(target.paths, prev);
+        return {
+          ...prev,
+          layers: prev.layers.map((l) =>
+            l.id === target.id ? { ...l, paths: nextPaths } : l
+          ),
+          operations: prev.operations.map((o) =>
+            o.layer_id === target.id && o.shape.kind === "polylines"
+              ? { ...o, shape: { ...o.shape, paths: nextPaths } }
+              : o
+          ),
+        };
+      });
+    },
+    [camSelectedLayerId, camSelectedPathKeys, pushCamUndo]
+  );
+
+  const handleCamTransformSelectedLayer = useCallback(
+    (action: LayerTransformAction) => {
+      mutateSelectedLayerPaths((paths, proj) => {
+        const stCx = (proj.stock.min[0] + proj.stock.max[0]) * 0.5;
+        const stCy = (proj.stock.min[1] + proj.stock.max[1]) * 0.5;
+        return applyLayerTransform(paths, action, [stCx, stCy]);
+      });
+    },
+    [mutateSelectedLayerPaths]
+  );
+
+  const handleCamAlignSelectedLayer = useCallback(
+    (mode: AlignMode) => {
+      mutateSelectedLayerPaths((paths, proj) =>
+        alignPathsToStock(paths, mode, proj.stock.min, proj.stock.max, 5)
+      );
+    },
+    [mutateSelectedLayerPaths]
+  );
+
+  const handleCamDistributeSelectedLayer = useCallback(
+    (axis: "x" | "y") => {
+      mutateSelectedLayerPaths((paths) => distributeLayerPaths(paths, axis));
+    },
+    [mutateSelectedLayerPaths]
+  );
+
+  const handleCamArraySelectedLayer = useCallback(
+    (cols: number, rows: number, gapX: number, gapY: number) => {
+      mutateSelectedLayerPaths((paths) =>
+        arrayLayerPaths(paths, cols, rows, gapX, gapY)
+      );
+      showToast(tRef.current("cam.toast.arrayApplied", { cols, rows }));
+    },
+    [mutateSelectedLayerPaths, showToast]
+  );
+
+  const handleCamAutoCloseOpenPaths = useCallback(() => {
+    let totalJoined = 0;
+    let totalClosed = 0;
+    setCamProject((prev) => {
+      pushCamUndo(prev);
+      const nextLayers = prev.layers.map((l) => {
+        if (!l.visible || l.paths.length === 0) return l;
+        const res = autoCloseAndJoinPaths(l.paths, 0.5);
+        totalJoined += res.joinedCount;
+        totalClosed += res.closedCount;
+        return { ...l, paths: res.paths, closed: true };
+      });
+      const layerMap = new Map(nextLayers.map((l) => [l.id, l]));
+      const nextOps = prev.operations.map((o) => {
+        const l = layerMap.get(o.layer_id);
+        if (l && o.shape.kind === "polylines") {
+          return { ...o, shape: { ...o.shape, paths: l.paths, closed: true } };
+        }
+        return o;
+      });
+      return { ...prev, layers: nextLayers, operations: nextOps };
+    });
+    showToast(
+      tRef.current("cam.toast.autoClosed", {
+        joined: totalJoined,
+        closed: totalClosed,
+      })
+    );
+  }, [pushCamUndo, showToast]);
+
+  const handleCamMoveLayerPathsToLayer = useCallback(
+    (fromLayerId: string, toLayerId: string) => {
+      setCamProject((prev) => {
+        const src = prev.layers.find((l) => l.id === fromLayerId);
+        const dst = prev.layers.find((l) => l.id === toLayerId);
+        if (!src || !dst || src.id === dst.id) return prev;
+        showToast(tRef.current("cam.toast.movedToLayer", { layer: dst.name }));
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            if (l.id === fromLayerId) return { ...l, paths: [] };
+            if (l.id === toLayerId)
+              return { ...l, paths: [...l.paths, ...src.paths] };
+            return l;
+          }),
+        };
+      });
+    },
+    [showToast]
+  );
+
+  const handleCamToggleCheckedOp = useCallback((id: string) => {
+    setCamCheckedOpIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }, []);
+
+  const handleCamMoveOpToLayer = useCallback(
+    (opId: string, layerId: string) => {
+      setCamProject((prev) => {
+        const layer = prev.layers.find((l) => l.id === layerId);
+        if (layer) {
+          showToast(tRef.current("cam.toast.movedToLayer", { layer: layer.name }));
+        }
+        return {
+          ...prev,
+          operations: prev.operations.map((o) =>
+            o.id === opId ? { ...o, layer_id: layerId } : o
+          ),
+        };
+      });
+    },
+    [showToast]
+  );
+
+  const handleCamUpdateOp = useCallback(
+    (id: string, updater: (op: CamOperation) => CamOperation) => {
+      setCamProject((prev) => ({
+        ...prev,
+        operations: prev.operations.map((o) => (o.id === id ? updater(o) : o)),
+      }));
+    },
+    []
+  );
+
+  const handleCamDeleteOp = useCallback((id: string) => {
+    setCamProject((prev) => {
+      const next = prev.operations.filter((o) => o.id !== id);
+      setCamSelectedOpId((cur) => (cur === id ? next[0]?.id ?? "" : cur));
+      return { ...prev, operations: next };
+    });
+  }, []);
+
+  const handleCamMoveOpOrder = useCallback((id: string, dir: -1 | 1) => {
+    setCamProject((prev) => {
+      const idx = prev.operations.findIndex((o) => o.id === id);
+      const target = idx + dir;
+      if (idx < 0 || target < 0 || target >= prev.operations.length) return prev;
+      const copy = [...prev.operations];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return { ...prev, operations: copy };
+    });
+  }, []);
+
+  const handleCamDuplicateOp = useCallback((id: string) => {
+    setCamProject((prev) => {
+      const idx = prev.operations.findIndex((o) => o.id === id);
+      if (idx < 0) return prev;
+      const src = prev.operations[idx];
+      const copy: CamOperation = {
+        ...JSON.parse(JSON.stringify(src)),
+        id: `op_${Date.now().toString(36)}_copy`,
+        name: `${src.name} (Copy)`,
+      };
+      const next = [...prev.operations];
+      next.splice(idx + 1, 0, copy);
+      setCamSelectedOpId(copy.id);
+      return { ...prev, operations: next };
+    });
+  }, []);
+
+  const handleCamOptimizeOrder = useCallback(() => {
+    setCamProject((prev) => {
+      let curX = 0;
+      let curY = 0;
+      const optimizedOps = prev.operations.map((op) => {
+        if (op.shape.kind !== "polylines" || op.shape.paths.length <= 1) {
+          return op;
+        }
+        const remaining = [...op.shape.paths];
+        const sorted: [number, number][][] = [];
+        while (remaining.length > 0) {
+          let bestIdx = 0;
+          let bestD2 = Infinity;
+          for (let i = 0; i < remaining.length; i++) {
+            const p0 = remaining[i][0];
+            if (!p0) continue;
+            const d2 = (p0[0] - curX) ** 2 + (p0[1] - curY) ** 2;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestIdx = i;
+            }
+          }
+          const picked = remaining.splice(bestIdx, 1)[0];
+          sorted.push(picked);
+          const last = picked[picked.length - 1];
+          if (last) {
+            curX = last[0];
+            curY = last[1];
+          }
+        }
+        return { ...op, shape: { ...op.shape, paths: sorted } };
+      });
+      return { ...prev, operations: optimizedOps };
+    });
+    showToast(tRef.current("cam.toast.orderOptimized"));
+  }, [showToast]);
+
+  const handleCamMergeOps = useCallback(
+    (ids: string[]) => {
+      if (ids.length < 2) return;
+      setCamProject((prev) => {
+        const idSet = new Set(ids);
+        const toMerge = prev.operations.filter(
+          (o) => idSet.has(o.id) && o.kind !== "relief_raster"
+        );
+        if (toMerge.length < 2) return prev;
+        const merged = mergeOperations(toMerge);
+        const firstIdx = prev.operations.findIndex((o) => o.id === toMerge[0].id);
+        const remaining = prev.operations.filter(
+          (o) => !toMerge.some((m) => m.id === o.id)
+        );
+        remaining.splice(Math.max(firstIdx, 0), 0, merged);
+        setCamSelectedOpId(merged.id);
+        setCamCheckedOpIds([]);
+        showToast(tRef.current("cam.toast.merged", { count: toMerge.length }));
+        return { ...prev, operations: remaining };
+      });
+    },
+    [showToast]
+  );
+
+  const handleCamChangeXyOrigin = useCallback((mode: "center" | "corner") => {
+    setCamXyOrigin(mode);
+    setCamProject((prev) => {
+      const oldMinX = prev.stock.min[0];
+      const oldMinY = prev.stock.min[1];
+      const w = prev.stock.max[0] - oldMinX;
+      const h = prev.stock.max[1] - oldMinY;
+      const newMinX = mode === "corner" ? 0 : -w * 0.5;
+      const newMinY = mode === "corner" ? 0 : -h * 0.5;
+      const dx = newMinX - oldMinX;
+      const dy = newMinY - oldMinY;
+
+      const shiftPaths = (paths: [number, number][][]) =>
+        paths.map((p) =>
+          p.map(
+            ([px, py]) =>
+              [Number((px + dx).toFixed(3)), Number((py + dy).toFixed(3))] as [
+                number,
+                number
+              ]
+          )
+        );
+
+      return {
+        ...prev,
+        stock: {
+          ...prev.stock,
+          min: [newMinX, newMinY, prev.stock.min[2]],
+          max: [newMinX + w, newMinY + h, prev.stock.max[2]],
+        },
+        layers: prev.layers.map((l) => ({
+          ...l,
+          paths: shiftPaths(l.paths),
+        })),
+        operations: prev.operations.map((o) =>
+          o.shape.kind === "polylines"
+            ? { ...o, shape: { ...o.shape, paths: shiftPaths(o.shape.paths) } }
+            : "center_x" in o.shape
+            ? {
+                ...o,
+                shape: {
+                  ...o.shape,
+                  center_x: Number((o.shape.center_x + dx).toFixed(3)),
+                  center_y: Number((o.shape.center_y + dy).toFixed(3)),
+                },
+              }
+            : o
+        ),
+      };
+    });
+  }, []);
+
+  const handleCamFitStockToVectors = useCallback(() => {
+    setCamProject((prev) => {
+      let minX = Infinity,
+        maxX = -Infinity,
+        minY = Infinity,
+        maxY = -Infinity;
+      for (const l of prev.layers) {
+        if (!l.visible) continue;
+        for (const p of l.paths) {
+          for (const [x, y] of p) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (!Number.isFinite(minX)) return prev;
+      const margin = 10;
+      const w = Math.max(Math.ceil(maxX - minX + margin), 10);
+      const h = Math.max(Math.ceil(maxY - minY + margin), 10);
+      const cx = (minX + maxX) * 0.5;
+      const cy = (minY + maxY) * 0.5;
+      const targetCx = camXyOrigin === "corner" ? w * 0.5 : 0;
+      const targetCy = camXyOrigin === "corner" ? h * 0.5 : 0;
+      const dx = targetCx - cx;
+      const dy = targetCy - cy;
+      const shiftPaths = (paths: [number, number][][]) =>
+        paths.map((p) =>
+          p.map(
+            ([px, py]) =>
+              [Number((px + dx).toFixed(3)), Number((py + dy).toFixed(3))] as [
+                number,
+                number
+              ]
+          )
+        );
+      return {
+        ...prev,
+        stock: {
+          min: [
+            camXyOrigin === "corner" ? 0 : -w * 0.5,
+            camXyOrigin === "corner" ? 0 : -h * 0.5,
+            prev.stock.min[2],
+          ],
+          max: [
+            camXyOrigin === "corner" ? w : w * 0.5,
+            camXyOrigin === "corner" ? h : h * 0.5,
+            prev.stock.max[2],
+          ],
+          inferred: true,
+        },
+        layers: prev.layers.map((l) => ({ ...l, paths: shiftPaths(l.paths) })),
+        operations: prev.operations.map((o) =>
+          o.shape.kind === "polylines"
+            ? { ...o, shape: { ...o.shape, paths: shiftPaths(o.shape.paths) } }
+            : o
+        ),
+      };
+    });
+    showToast(tRef.current("cam.toast.stockFitted"));
+  }, [camXyOrigin, showToast]);
+
+  const handleCamChangeZDatum = useCallback((anchor: "top" | "bottom") => {
+    setCamZDatum(anchor);
+    setCamProject((prev) => {
+      const z = prev.stock.max[2] - prev.stock.min[2];
+      return {
+        ...prev,
+        stock: {
+          ...prev.stock,
+          min: [prev.stock.min[0], prev.stock.min[1], anchor === "bottom" ? 0 : -z],
+          max: [prev.stock.max[0], prev.stock.max[1], anchor === "bottom" ? z : 0],
+        },
+      };
+    });
+  }, []);
+
+  const runCamGenerate = useCallback(
+    async (
+      silent = false,
+      scopeOverride?: "all" | "checked" | "single",
+      soloIdOverride?: string
+    ): Promise<CamGenerateResultDto | null> => {
+      setCamBusy(true);
+      try {
+        const scope = scopeOverride ?? camPreviewScope;
+        const soloId = soloIdOverride ?? camSelectedOpId;
+        const visibleLayerSet = new Set(
+          camProject.layers.filter((l) => l.visible).map((l) => l.id)
+        );
+        const checkedSet = new Set(camCheckedOpIds);
+
+        const effectiveOps = camProject.operations.map((op) => {
+          const inLayer = visibleLayerSet.has(op.layer_id);
+          let active = op.enabled && inLayer;
+          if (scope === "single") {
+            active = op.id === soloId;
+          } else if (scope === "checked") {
+            active = checkedSet.has(op.id) && inLayer;
+          }
+          return { ...op, enabled: active };
+        });
+
+        if (scope === "checked" && !effectiveOps.some((o) => o.enabled)) {
+          if (!silent) showToast(tRef.current("cam.toast.noCheckedOps"));
+          return null;
+        }
+
+        // Auto-infer stock X/Y/Z bounds from active toolpaths when stock.inferred is true
+        let resolvedStock = camProject.stock;
+        const activeOps = effectiveOps.filter((o) => o.enabled);
+        if (camProject.stock.inferred && activeOps.length > 0) {
+          let minX = Infinity,
+            maxX = -Infinity,
+            minY = Infinity,
+            maxY = -Infinity;
+          let maxDepth = 0;
+          let maxToolR = 0;
+          for (const op of activeOps) {
+            maxDepth = Math.max(maxDepth, op.cut_depth + (op.kind === "relief_raster" ? op.relief_top_margin : 0));
+            maxToolR = Math.max(maxToolR, op.tool.diameter * 0.5);
+            const s = op.shape;
+            if (s.kind === "polylines") {
+              for (const p of s.paths) {
+                for (const [x, y] of p) {
+                  if (x < minX) minX = x;
+                  if (x > maxX) maxX = x;
+                  if (y < minY) minY = y;
+                  if (y > maxY) maxY = y;
+                }
+              }
+            } else if (s.kind === "heightmap") {
+              minX = Math.min(minX, s.center_x - s.size_x * 0.5);
+              maxX = Math.max(maxX, s.center_x + s.size_x * 0.5);
+              minY = Math.min(minY, s.center_y - s.size_y * 0.5);
+              maxY = Math.max(maxY, s.center_y + s.size_y * 0.5);
+            }
+          }
+          if (Number.isFinite(minX) && maxDepth > 0) {
+            const pad = Math.ceil(maxToolR + 4);
+            const curZ = camProject.stock.max[2] - camProject.stock.min[2];
+            const nextZ = Math.max(Number(maxDepth.toFixed(2)), curZ > 0 ? curZ : 12);
+            const zMin = camZDatum === "bottom" ? 0 : -nextZ;
+            const zMax = camZDatum === "bottom" ? nextZ : 0;
+            resolvedStock = {
+              min: [Math.floor(minX - pad), Math.floor(minY - pad), zMin],
+              max: [Math.ceil(maxX + pad), Math.ceil(maxY + pad), zMax],
+              inferred: true,
+            };
+            setCamProject((p) =>
+              p.stock.inferred ? { ...p, stock: resolvedStock } : p
+            );
+          }
+        }
+
+        const effectiveProject: CamProject = {
+          ...camProject,
+          stock: resolvedStock,
+          operations: effectiveOps,
+        };
+
+        if (!isTauriRuntime()) {
+          const built = buildCamProjectInBrowser(effectiveProject);
+          webCamResultRef.current = built;
+          setCamResult(built.result);
+          if (!silent) setCamShowPaths(true);
+          await applyLoadedPayload(built.previewPayload, built.segmentsBuffer);
+          if (!silent) {
+            showToast(
+              tRef.current("cam.toast.generated", {
+                file: built.result.file_name,
+                lines: built.result.stats.total_lines.toLocaleString(),
+                ms: built.result.generation_time_ms.toFixed(0),
+              })
+            );
+          }
+          return built.result;
+        }
+        const res = await invoke<CamGenerateResultDto>("cam_generate_toolpath", {
+          project: effectiveProject,
+        });
+        setCamResult(res);
+        if (!silent) setCamShowPaths(true);
+        const dto = await invoke<ProgramPayloadDto>("cam_commit_to_preview");
+        await applyLoadedPayload(dto);
+        if (!silent) {
+          showToast(
+            tRef.current("cam.toast.generated", {
+              file: res.file_name,
+              lines: res.stats.total_lines.toLocaleString(),
+              ms: res.generation_time_ms.toFixed(0),
+            })
+          );
+        }
+        return res;
+      } catch (err) {
+        if (!silent) {
+          showToast(tRef.current("cam.toast.generateError", { err: String(err) }));
+        }
+        return null;
+      } finally {
+        setCamBusy(false);
+      }
+    },
+    [applyLoadedPayload, camCheckedOpIds, camPreviewScope, camProject, camSelectedOpId, camZDatum, showToast]
+  );
+
+  const handleCamChangePreviewScope = useCallback(
+    (nextScope: "all" | "checked" | "single") => {
+      setCamPreviewScope(nextScope);
+      void runCamGenerate(false, nextScope);
+    },
+    [runCamGenerate]
+  );
+
+  const handleCamSoloPreviewOp = useCallback(
+    (id: string) => {
+      setCamSelectedOpId(id);
+      setCamPreviewScope("single");
+      void runCamGenerate(false, "single", id);
+    },
+    [runCamGenerate]
+  );
+
+  // Draggable 2D / 3D split divider in CAM center column
+  useEffect(() => {
+    if (!resizingCamSplit) return;
+    const onMove = (e: MouseEvent) => {
+      const el = centerStageRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 1) return;
+      const ratio = Math.min(Math.max((e.clientX - rect.left) / rect.width, 0.25), 0.75);
+      setCamSplitX(ratio);
+      requestRender();
+    };
+    const onUp = () => setResizingCamSplit(false);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [resizingCamSplit, requestRender]);
+
+  // Trigger 3D redraw whenever CAM center view mode changes
+  useEffect(() => {
+    if (activeWorkspace === "cam" && camViewMode !== "2d") {
+      requestRender();
+    }
+  }, [activeWorkspace, camViewMode, requestRender]);
+
+  const handleCamSendToPreview = useCallback(async () => {
+    const res = await runCamGenerate(true);
+    if (!res) return;
+    setActiveWorkspace("preview");
+    showToast(tRef.current("cam.toast.sentToPreview", { file: res.file_name }));
+  }, [runCamGenerate, showToast]);
+
+  const applyParsedVectorToCam = useCallback(
+    (
+      vec: ReturnType<typeof parseDxfText>,
+      targetOpId?: string
+    ) => {
+      // Clear any previous generated toolpath overlay so no stale background graphics remain!
+      setCamResult(null);
+      webCamResultRef.current = null;
+
+      setCamProject((prev) => {
+        // Keep 1:1 true CAD millimeter dimensions (NEVER shrink imported DWG/DXF!)
+        const margin = 10;
+        const stockW = Math.max(Math.ceil(vec.widthMm + margin), 10);
+        const stockH = Math.max(Math.ceil(vec.heightMm + margin), 10);
+        const offsetX = camXyOrigin === "corner" ? stockW * 0.5 : 0;
+        const offsetY = camXyOrigin === "corner" ? stockH * 0.5 : 0;
+
+        const alignPaths = (paths: [number, number][][]) =>
+          offsetX === 0 && offsetY === 0
+            ? paths
+            : paths.map((p) =>
+                p.map(
+                  ([px, py]) =>
+                    [
+                      Number((px + offsetX).toFixed(3)),
+                      Number((py + offsetY).toFixed(3)),
+                    ] as [number, number]
+                )
+              );
+
+        // If replacing a specific operation's vector from the right inspector
+        const target = targetOpId
+          ? prev.operations.find((o) => o.id === targetOpId)
+          : undefined;
+        if (target && (target.kind === "profile" || target.kind === "pocket" || target.kind === "drill")) {
+          return {
+            ...prev,
+            operations: prev.operations.map((o) =>
+              o.id === target.id
+                ? {
+                    ...o,
+                    asset_label: vec.fileName,
+                    shape: {
+                      kind: "polylines",
+                      paths: alignPaths(vec.paths),
+                      closed: vec.closed,
+                    },
+                  }
+                : o
+            ),
+          };
+        }
+
+        // Importing a DWG / DXF / SVG file auto-sizes Stock 1:1 to wrap the real drawing,
+        // infers Z thickness if layer names declare depths (e.g. "外切_10mm"), and keeps Operations EMPTY!
+        let inferredLayerDepth = 0;
+        for (const l of vec.layers) {
+          const m = l.name.match(/(\d+(?:\.\d+)?)\s*mm/i);
+          if (m) {
+            const d = parseFloat(m[1]);
+            if (Number.isFinite(d) && d > 0 && d <= 200) {
+              inferredLayerDepth = Math.max(inferredLayerDepth, d);
+            }
+          }
+        }
+        const curZ = prev.stock.max[2] - prev.stock.min[2];
+        const nextZ = inferredLayerDepth > 0 ? inferredLayerDepth : curZ;
+        const zMin = camZDatum === "bottom" ? 0 : -nextZ;
+        const zMax = camZDatum === "bottom" ? nextZ : 0;
+
+        const nextLayers: CamLayer[] = vec.layers.map((impLayer, li) => ({
+          id: `layer_imp_${Date.now().toString(36)}_${li}`,
+          name: impLayer.name,
+          color: impLayer.color,
+          visible: true,
+          locked: false,
+          paths: alignPaths(impLayer.paths),
+          closed: impLayer.closed,
+          source_file: vec.fileName,
+        }));
+
+        setCamSelectedLayerId(nextLayers[0]?.id ?? "");
+        setCamSelectedPathKeys([]);
+        setCamSelectedOpId("");
+        setCamCheckedOpIds([]);
+
+        return {
+          ...prev,
+          project_name: vec.fileName.replace(/\.[^.]+$/, "") || prev.project_name,
+          stock: {
+            min: [
+              camXyOrigin === "corner" ? 0 : -stockW * 0.5,
+              camXyOrigin === "corner" ? 0 : -stockH * 0.5,
+              zMin,
+            ],
+            max: [
+              camXyOrigin === "corner" ? stockW : stockW * 0.5,
+              camXyOrigin === "corner" ? stockH : stockH * 0.5,
+              zMax,
+            ],
+            inferred: true,
+          },
+          layers: nextLayers,
+          operations: [],
+        };
+      });
+      showToast(
+        tRef.current("cam.toast.vectorLoaded", {
+          name: vec.fileName,
+          count: vec.entityCount,
+          w: vec.widthMm.toFixed(1),
+          h: vec.heightMm.toFixed(1),
+        })
+      );
+    },
+    [camXyOrigin, camZDatum, showToast]
+  );
+
+  const handleCamImportVectorFile = useCallback(
+    async (file: File, targetOpId?: string) => {
+      try {
+        const ext = (file.name.split(".").pop() || "").toLowerCase();
+        if (ext === "svg") {
+          const text = await file.text();
+          const parsed = parseSvgText(text, file.name);
+          applyParsedVectorToCam(parsed, targetOpId);
+          return;
+        }
+        const buf = await file.arrayBuffer();
+        if (ext === "dwg") {
+          const parsed = await parseDwgBuffer(buf, file.name);
+          applyParsedVectorToCam(parsed, targetOpId);
+          return;
+        }
+        const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+        const parsed = parseDxfText(text, file.name);
+        applyParsedVectorToCam(parsed, targetOpId);
+      } catch (err) {
+        showToast(tRef.current("cam.toast.vectorError", { err: String(err) }));
+      }
+    },
+    [applyParsedVectorToCam, showToast]
+  );
+
+  const handleCamImportVectorDialog = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      camVectorInputRef.current?.click();
+      return;
+    }
+    try {
+      const selected = await open({
+        multiple: false,
+        filters: [
+          { name: "2D Vector (DWG / DXF / SVG)", extensions: ["dwg", "dxf", "svg"] },
+        ],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      const filePath = selected;
+      const fileName = filePath.split(/[\\/]/).pop() || filePath;
+      const ext = (fileName.split(".").pop() || "").toLowerCase();
+      if (ext === "dwg") {
+        const rawBuf = await invoke<ArrayBuffer>("read_binary_file", {
+          path: filePath,
+        });
+        const parsed = await parseDwgBuffer(rawBuf, fileName);
+        applyParsedVectorToCam(parsed);
+        return;
+      }
+      const text = await invoke<string>("read_text_file", { path: filePath });
+      const parsed =
+        ext === "svg"
+          ? parseSvgText(text, fileName)
+          : parseDxfText(text, fileName);
+      applyParsedVectorToCam(parsed);
+    } catch (err) {
+      showToast(tRef.current("cam.toast.vectorError", { err: String(err) }));
+    }
+  }, [applyParsedVectorToCam, showToast]);
+
+  const handleCamExportGcode = useCallback(async () => {
+    const res = camResult ?? (await runCamGenerate());
+    if (!res) return;
+    try {
+      if (!isTauriRuntime()) {
+        const built = webCamResultRef.current;
+        if (!built) return;
+        const blob = new Blob([built.gcode], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = res.file_name;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(tRef.current("cam.toast.exportedGcode", { path: res.file_name }));
+        return;
+      }
+      const outPath = await save({
+        defaultPath: res.file_name,
+        filters: [
+          {
+            name: "CNC G-Code",
+            extensions: [res.file_ext, "nc", "tap", "gcode"],
+          },
+        ],
+      });
+      if (!outPath) return;
+      await invoke("cam_export_gcode", { outputPath: outPath });
+      showToast(tRef.current("cam.toast.exportedGcode", { path: outPath }));
+    } catch (err) {
+      showToast(tRef.current("cam.toast.exportError", { err: String(err) }));
+    }
+  }, [camResult, runCamGenerate, showToast]);
+
   const progressPct = program
     ? (activeSegs / Math.max(program.stats.segment_count, 1)) * 100
     : 100;
@@ -1899,11 +3395,18 @@ export const App: React.FC = () => {
         if (!isTauriRuntime()) {
           e.preventDefault();
           setIsDraggingFile(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f && activeWorkspace === "cam") {
+            const ext = (f.name.split(".").pop() || "").toLowerCase();
+            if (ext === "dxf" || ext === "svg" || ext === "dwg") {
+              void handleCamImportVectorFile(f);
+              return;
+            }
+          }
           if (e.dataTransfer.files && e.dataTransfer.files.length > 1) {
             void handleBrowserFolderFiles(e.dataTransfer.files);
-          } else {
-            const f = e.dataTransfer.files?.[0];
-            if (f) void loadBrowserFileObject(f);
+          } else if (f) {
+            void loadBrowserFileObject(f);
           }
         }
       }}
@@ -1938,7 +3441,19 @@ export const App: React.FC = () => {
         }}
       />
 
-      {/* Streamlined 3-Zone Topbar: Left (Brand) · Center (Mode & Inspect) · Right (View, Export, Theme) */}
+      <input
+        ref={camVectorInputRef}
+        type="file"
+        accept=".dxf,.svg,.dwg"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleCamImportVectorFile(f);
+          e.currentTarget.value = "";
+        }}
+      />
+
+      {/* Streamlined 3-Zone Topbar: Left (Brand + Workspace Tabs) · Center (Context Tools) · Right (Actions, Language, Theme) */}
       <header className="topbar" ref={topbarRef}>
         <div className="toolbar-left">
           <div className="brand">
@@ -1951,275 +3466,414 @@ export const App: React.FC = () => {
             onClose={() => setTopMenu(null)}
             onToast={showToast}
           />
-        </div>
-
-        {/* Center Zone: Core Display Mode + Section & Measure */}
-        <div className="toolbar-center">
-          <div className="sh-tabs">
-            <button
-              className={`sh-tab ${viewMode === "solid" ? "active" : ""}`}
-              onClick={() => setViewMode("solid")}
-              title={t("topbar.mode.solidTip")}
-            >
-              {t("topbar.mode.solid")}
-            </button>
-            <button
-              className={`sh-tab ${viewMode === "toolpath" ? "active" : ""}`}
-              onClick={() => setViewMode("toolpath")}
-              title={t("topbar.mode.toolpathTip")}
-            >
-              {t("topbar.mode.toolpath")}
-            </button>
-            <button
-              className={`sh-tab ${viewMode === "both" ? "active" : ""}`}
-              onClick={() => setViewMode("both")}
-              title={t("topbar.mode.bothTip")}
-            >
-              {t("topbar.mode.both")}
-            </button>
-          </div>
-
           <div className="sep-v" />
-
-          <button
-            className={`sh-btn ghost ${sectionAxis > 0 ? "active" : ""}`}
-            onClick={() => {
-              if (viewMode === "toolpath") {
-                setViewMode("solid");
-              }
-              setSectionAxis((a) => (a === 0 ? 1 : 0));
-            }}
-            title={t("topbar.sectionTip")}
-          >
-            {t("topbar.section")}
-          </button>
-          <button
-            className={`sh-btn ghost ${measureMode ? "active" : ""}`}
-            onClick={() => {
-              setMeasureMode((m) => {
-                if (m) {
-                  setPendingP1(null);
-                  setHoverWorld(null);
-                }
-                return !m;
-              });
-            }}
-            title={t("topbar.measureTip")}
-          >
-            {t("topbar.measure")}
-          </button>
-          <button
-            className={`sh-btn ghost ${viewportLayout !== "single" ? "active" : ""}`}
-            onClick={() =>
-              setViewportLayout((m) => (m === "quad" ? "single" : "quad"))
-            }
-            title={t("topbar.quadViewTip")}
-          >
-            {t("topbar.quadView")}
-          </button>
-        </div>
-
-        {/* Right Zone: View Options Popover, G-Code Drawer, Export, Language, Theme */}
-        <div className="toolbar-right">
-          <div className="popover-anchor">
+          <div className="sh-workspace-tabs" role="tablist">
             <button
               type="button"
-              className={`sh-btn ghost ${topMenu === "view" ? "active" : ""}`}
-              onClick={() => setTopMenu((m) => (m === "view" ? null : "view"))}
-              title={t("topbar.viewTip")}
+              role="tab"
+              aria-selected={activeWorkspace === "preview"}
+              className={`sh-workspace-tab ${activeWorkspace === "preview" ? "active" : ""}`}
+              onClick={() => setActiveWorkspace("preview")}
+              title={t("workspace.previewTip")}
             >
-              {t("topbar.view")}
+              <Eye size={13} />
+              <span>{t("workspace.preview")}</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeWorkspace === "cam"}
+              className={`sh-workspace-tab ${activeWorkspace === "cam" ? "active" : ""}`}
+              onClick={() => setActiveWorkspace("cam")}
+              title={t("workspace.camTip")}
+            >
+              <Compass size={13} />
+              <span>{t("workspace.cam")}</span>
+            </button>
+          </div>
+        </div>
 
-            {topMenu === "view" && (
-              <div className="sh-popover view-popover">
-                <div className="field-row">
-                  <span className="popover-row-title">
-                    {t("topbar.view.layoutTitle")}
-                  </span>
-                  <div
-                    className="sh-tabs"
-                    style={{
-                      width: "100%",
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr 1fr",
-                    }}
-                  >
-                    {(
-                      [
-                        { id: "single", label: t("topbar.view.single") },
-                        { id: "dual", label: t("topbar.view.dual") },
-                        { id: "quad", label: t("topbar.view.quad") },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`sh-tab ${
-                          viewportLayout === item.id ? "active" : ""
-                        }`}
-                        onClick={() => setViewportLayout(item.id)}
+        {/* Center Zone: Context-Aware for Preview vs CAM */}
+        {activeWorkspace === "preview" ? (
+          <div className="toolbar-center">
+            <div className="sh-tabs">
+              <button
+                className={`sh-tab ${viewMode === "solid" ? "active" : ""}`}
+                onClick={() => setViewMode("solid")}
+                title={t("topbar.mode.solidTip")}
+              >
+                {t("topbar.mode.solid")}
+              </button>
+              <button
+                className={`sh-tab ${viewMode === "toolpath" ? "active" : ""}`}
+                onClick={() => setViewMode("toolpath")}
+                title={t("topbar.mode.toolpathTip")}
+              >
+                {t("topbar.mode.toolpath")}
+              </button>
+              <button
+                className={`sh-tab ${viewMode === "both" ? "active" : ""}`}
+                onClick={() => setViewMode("both")}
+                title={t("topbar.mode.bothTip")}
+              >
+                {t("topbar.mode.both")}
+              </button>
+            </div>
+
+            <div className="sep-v" />
+
+            <button
+              className={`sh-btn ghost ${sectionAxis > 0 ? "active" : ""}`}
+              onClick={() => {
+                if (viewMode === "toolpath") {
+                  setViewMode("solid");
+                }
+                setSectionAxis((a) => (a === 0 ? 1 : 0));
+              }}
+              title={t("topbar.sectionTip")}
+            >
+              {t("topbar.section")}
+            </button>
+            <button
+              className={`sh-btn ghost ${measureMode ? "active" : ""}`}
+              onClick={() => {
+                setMeasureMode((m) => {
+                  if (m) {
+                    setPendingP1(null);
+                    setHoverWorld(null);
+                  }
+                  return !m;
+                });
+              }}
+              title={t("topbar.measureTip")}
+            >
+              {t("topbar.measure")}
+            </button>
+            <button
+              className={`sh-btn ghost ${showPlunges && viewMode !== "solid" ? "active" : ""}`}
+              onClick={() => {
+                if (viewMode === "solid") {
+                  setViewMode("both");
+                  setShowPlunges(true);
+                } else {
+                  setShowPlunges((v) => !v);
+                }
+              }}
+              title={t("topbar.plungesTip")}
+            >
+              {t("topbar.plunges")}
+            </button>
+            <button
+              className={`sh-btn ghost ${showSeqOrder ? "active" : ""}`}
+              onClick={() => setShowSeqOrder((v) => !v)}
+              title={t("topbar.seqOrderTip")}
+            >
+              {t("topbar.seqOrder")}
+            </button>
+            <button
+              className={`sh-btn ghost ${viewportLayout !== "single" ? "active" : ""}`}
+              onClick={() =>
+                setViewportLayout((m) => (m === "quad" ? "single" : "quad"))
+              }
+              title={t("topbar.quadViewTip")}
+            >
+              {t("topbar.quadView")}
+            </button>
+          </div>
+        ) : (
+          <div className="toolbar-center">
+            <button
+              type="button"
+              className="sh-btn"
+              onClick={() => void handleCamImportVectorDialog()}
+              title={t("cam.topbar.importVectorTip")}
+              style={{ gap: 5 }}
+            >
+              <FileUp size={13} />
+              <span>{t("cam.topbar.importVector")}</span>
+            </button>
+            <div className="sep-v" />
+            <div className="sh-tabs">
+              {(
+                [
+                  { id: "2d", label: t("cam.view.2d") },
+                  { id: "split", label: t("cam.view.split") },
+                  { id: "3d", label: t("cam.view.3d") },
+                ] as const
+              ).map((vm) => (
+                <button
+                  key={vm.id}
+                  type="button"
+                  className={`sh-tab ${camViewMode === vm.id ? "active" : ""}`}
+                  onClick={() => setCamViewMode(vm.id)}
+                >
+                  {vm.label}
+                </button>
+              ))}
+            </div>
+            <div className="sep-v" />
+            <button
+              type="button"
+              className="sh-btn"
+              disabled={camBusy}
+              onClick={() => void runCamGenerate()}
+              title={t("cam.topbar.generateTip")}
+              style={{ gap: 5 }}
+            >
+              <Sparkles size={13} />
+              <span>{t("cam.topbar.generate")}</span>
+            </button>
+            <button
+              type="button"
+              className="sh-btn primary"
+              disabled={camBusy}
+              onClick={() => void handleCamSendToPreview()}
+              title={t("cam.topbar.sendToPreviewTip")}
+              style={{ gap: 5 }}
+            >
+              <Send size={12} />
+              <span>{t("cam.topbar.sendToPreview")}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Right Zone: Context Actions + Shared Language & Theme */}
+        <div className="toolbar-right">
+          {activeWorkspace === "preview" ? (
+            <>
+              <div className="popover-anchor">
+                <button
+                  type="button"
+                  className={`sh-btn ghost ${topMenu === "view" ? "active" : ""}`}
+                  onClick={() => setTopMenu((m) => (m === "view" ? null : "view"))}
+                  title={t("topbar.viewTip")}
+                >
+                  {t("topbar.view")}
+                </button>
+
+                {topMenu === "view" && (
+                  <div className="sh-popover view-popover">
+                    <div className="field-row">
+                      <span className="popover-row-title">
+                        {t("topbar.view.layoutTitle")}
+                      </span>
+                      <div
+                        className="sh-tabs"
+                        style={{
+                          width: "100%",
+                          display: "grid",
+                          gridTemplateColumns: "1fr 1fr 1fr",
+                        }}
                       >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                        {(
+                          [
+                            { id: "single", label: t("topbar.view.single") },
+                            { id: "dual", label: t("topbar.view.dual") },
+                            { id: "quad", label: t("topbar.view.quad") },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`sh-tab ${
+                              viewportLayout === item.id ? "active" : ""
+                            }`}
+                            onClick={() => setViewportLayout(item.id)}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                <div className="section-divider" />
-
-                <div className="popover-row">
-                  <span className="popover-row-title">
-                    {t("topbar.view.showCutter")}
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={showCutter}
-                    className={`sh-switch ${showCutter ? "checked" : ""}`}
-                    onClick={() => setShowCutter((v) => !v)}
-                  >
-                    <span className="sh-switch-thumb" />
-                  </button>
-                </div>
-
-                <div className="popover-row">
-                  <span className="popover-row-title">
-                    {t("topbar.view.showFloor")}
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={showFloor}
-                    className={`sh-switch ${showFloor ? "checked" : ""}`}
-                    onClick={() => setShowFloor((v) => !v)}
-                  >
-                    <span className="sh-switch-thumb" />
-                  </button>
-                </div>
-
-                <div className="popover-row">
-                  <div className="popover-row-text">
-                    <span className="popover-row-title">
-                      {t("topbar.view.showRapids")}
-                    </span>
-                    <span className="popover-row-desc">
-                      {t("topbar.view.showRapidsDesc")}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={showRapids}
-                    className={`sh-switch ${showRapids ? "checked" : ""}`}
-                    onClick={() => setShowRapids((v) => !v)}
-                  >
-                    <span className="sh-switch-thumb" />
-                  </button>
-                </div>
-
-                {isTauriRuntime() && (
-                  <>
                     <div className="section-divider" />
+
+                    <div className="popover-row">
+                      <span className="popover-row-title">
+                        {t("topbar.view.showCutter")}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={showCutter}
+                        className={`sh-switch ${showCutter ? "checked" : ""}`}
+                        onClick={() => setShowCutter((v) => !v)}
+                      >
+                        <span className="sh-switch-thumb" />
+                      </button>
+                    </div>
+
+                    <div className="popover-row">
+                      <span className="popover-row-title">
+                        {t("topbar.view.showFloor")}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={showFloor}
+                        className={`sh-switch ${showFloor ? "checked" : ""}`}
+                        onClick={() => setShowFloor((v) => !v)}
+                      >
+                        <span className="sh-switch-thumb" />
+                      </button>
+                    </div>
+
                     <div className="popover-row">
                       <div className="popover-row-text">
                         <span className="popover-row-title">
-                          {t("topbar.view.fileAssoc")}
+                          {t("topbar.view.showRapids")}
                         </span>
                         <span className="popover-row-desc">
-                          {t("topbar.view.fileAssocDesc")}
+                          {t("topbar.view.showRapidsDesc")}
                         </span>
                       </div>
                       <button
                         type="button"
                         role="switch"
-                        aria-checked={assocRegistered}
-                        className={`sh-switch ${assocRegistered ? "checked" : ""}`}
-                        onClick={handleToggleFileAssociations}
+                        aria-checked={showRapids}
+                        className={`sh-switch ${showRapids ? "checked" : ""}`}
+                        onClick={() => setShowRapids((v) => !v)}
                       >
                         <span className="sh-switch-thumb" />
                       </button>
                     </div>
+
                     <div className="popover-row">
                       <div className="popover-row-text">
                         <span className="popover-row-title">
-                          {t("topbar.view.osThumb")}
+                          {t("topbar.view.showPlunges")}
                         </span>
                         <span className="popover-row-desc">
-                          {t("topbar.view.osThumbDesc")}
+                          {t("topbar.view.showPlungesDesc")}
                         </span>
                       </div>
                       <button
                         type="button"
                         role="switch"
-                        aria-checked={thumbRegistered}
-                        className={`sh-switch ${thumbRegistered ? "checked" : ""}`}
-                        onClick={handleToggleThumbnails}
+                        aria-checked={showPlunges}
+                        className={`sh-switch ${showPlunges ? "checked" : ""}`}
+                        onClick={() => setShowPlunges((v) => !v)}
                       >
                         <span className="sh-switch-thumb" />
                       </button>
                     </div>
-                  </>
+
+                    {isTauriRuntime() && (
+                      <>
+                        <div className="section-divider" />
+                        <div className="popover-row">
+                          <div className="popover-row-text">
+                            <span className="popover-row-title">
+                              {t("topbar.view.fileAssoc")}
+                            </span>
+                            <span className="popover-row-desc">
+                              {t("topbar.view.fileAssocDesc")}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={assocRegistered}
+                            className={`sh-switch ${assocRegistered ? "checked" : ""}`}
+                            onClick={handleToggleFileAssociations}
+                          >
+                            <span className="sh-switch-thumb" />
+                          </button>
+                        </div>
+                        <div className="popover-row">
+                          <div className="popover-row-text">
+                            <span className="popover-row-title">
+                              {t("topbar.view.osThumb")}
+                            </span>
+                            <span className="popover-row-desc">
+                              {t("topbar.view.osThumbDesc")}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={thumbRegistered}
+                            className={`sh-switch ${thumbRegistered ? "checked" : ""}`}
+                            onClick={handleToggleThumbnails}
+                          >
+                            <span className="sh-switch-thumb" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
 
-          <button
-            className={`sh-btn ghost ${showGcodePanel ? "active" : ""}`}
-            onClick={() => setShowGcodePanel((v) => !v)}
-            title={t("topbar.gcodeTip")}
-          >
-            {t("topbar.gcode")}
-          </button>
+              <button
+                className={`sh-btn ghost ${showGcodePanel ? "active" : ""}`}
+                onClick={() => setShowGcodePanel((v) => !v)}
+                title={t("topbar.gcodeTip")}
+              >
+                {t("topbar.gcode")}
+              </button>
 
-          <div className="sep-v" />
+              <div className="sep-v" />
 
-          <div className="popover-anchor">
-            <button
-              className={`sh-btn ${topMenu === "export" ? "active" : ""}`}
-              onClick={() => setTopMenu((m) => (m === "export" ? null : "export"))}
-              title={t("topbar.exportTip")}
-            >
-              {t("topbar.export")}
-            </button>
-
-            {topMenu === "export" && (
-              <div className="sh-dropdown-menu export-menu" role="menu">
-                <div className="sh-dropdown-label">
-                  {t("topbar.export.title")}
-                </div>
+              <div className="popover-anchor">
                 <button
-                  type="button"
-                  className="sh-dropdown-item"
-                  onClick={handleExportHdPng}
+                  className={`sh-btn ${topMenu === "export" ? "active" : ""}`}
+                  onClick={() => setTopMenu((m) => (m === "export" ? null : "export"))}
+                  title={t("topbar.exportTip")}
                 >
-                  <div className="tool-opt-meta">
-                    <span className="tool-opt-title">
-                      {t("topbar.export.pngTitle")}
-                    </span>
-                    <span className="tool-opt-desc">
-                      {t("topbar.export.pngDesc")}
-                    </span>
-                  </div>
+                  {t("topbar.export")}
                 </button>
-                <button
-                  type="button"
-                  className="sh-dropdown-item"
-                  onClick={handleExportStlModel}
-                >
-                  <div className="tool-opt-meta">
-                    <span className="tool-opt-title">
-                      {t("topbar.export.stlTitle")}
-                    </span>
-                    <span className="tool-opt-desc">
-                      {t("topbar.export.stlDesc")}
-                    </span>
+
+                {topMenu === "export" && (
+                  <div className="sh-dropdown-menu export-menu" role="menu">
+                    <div className="sh-dropdown-label">
+                      {t("topbar.export.title")}
+                    </div>
+                    <button
+                      type="button"
+                      className="sh-dropdown-item"
+                      onClick={handleExportHdPng}
+                    >
+                      <div className="tool-opt-meta">
+                        <span className="tool-opt-title">
+                          {t("topbar.export.pngTitle")}
+                        </span>
+                        <span className="tool-opt-desc">
+                          {t("topbar.export.pngDesc")}
+                        </span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="sh-dropdown-item"
+                      onClick={handleExportStlModel}
+                    >
+                      <div className="tool-opt-meta">
+                        <span className="tool-opt-title">
+                          {t("topbar.export.stlTitle")}
+                        </span>
+                        <span className="tool-opt-desc">
+                          {t("topbar.export.stlDesc")}
+                        </span>
+                      </div>
+                    </button>
                   </div>
-                </button>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="sh-btn"
+              disabled={camBusy}
+              onClick={() => void handleCamExportGcode()}
+              title={t("cam.topbar.exportGcodeTip")}
+              style={{ gap: 5 }}
+            >
+              <Download size={13} />
+              <span>{t("cam.topbar.exportGcode")}</span>
+            </button>
+          )}
 
           <LanguageMenu
             isOpen={topMenu === "lang"}
@@ -2255,7 +3909,51 @@ export const App: React.FC = () => {
           if (topMenu) setTopMenu(null);
         }}
       >
-        {/* Resizable Streamlined Left Sidebar: Top Tabs + Body + Pinned Bottom Statusbar */}
+        {/* Resizable Streamlined Left Sidebar: Preview vs CAM */}
+        {activeWorkspace === "cam" ? (
+          <CamSidebar
+            width={leftWidth}
+            project={camProject}
+            selectedOpId={camSelectedOpId}
+            checkedOpIds={camCheckedOpIds}
+            previewScope={camPreviewScope}
+            lastResult={camResult}
+            materialId={materialId}
+            xyOriginMode={camXyOrigin}
+            zDatumAnchor={camZDatum}
+            onChangeProjectName={(name) =>
+              setCamProject((p) => ({ ...p, project_name: name }))
+            }
+            onChangePostPreset={(preset: PostPreset) =>
+              setCamProject((p) => ({ ...p, post_preset: preset }))
+            }
+            onChangeStock={(nextStock) =>
+              setCamProject((p) => ({ ...p, stock: nextStock }))
+            }
+            onFitStockToVectors={handleCamFitStockToVectors}
+            onChangeXyOrigin={handleCamChangeXyOrigin}
+            onChangeZDatum={handleCamChangeZDatum}
+            onSelectOp={(id) => {
+              setCamSelectedOpId(id);
+              if (camPreviewScope === "single") {
+                void runCamGenerate(true, "single", id);
+              }
+            }}
+            onToggleCheckedOp={handleCamToggleCheckedOp}
+            onChangePreviewScope={handleCamChangePreviewScope}
+            onSoloPreviewOp={handleCamSoloPreviewOp}
+            onAddOp={handleCamAddOp}
+            onUpdateOp={handleCamUpdateOp}
+            onDeleteOp={handleCamDeleteOp}
+            onMoveOpOrder={handleCamMoveOpOrder}
+            onDuplicateOp={handleCamDuplicateOp}
+            onMergeOps={handleCamMergeOps}
+            onOptimizeOrder={handleCamOptimizeOrder}
+            onAddLayer={handleCamAddLayer}
+            onUpdateLayer={handleCamUpdateLayer}
+            onDeleteLayer={handleCamDeleteLayer}
+          />
+        ) : (
         <aside className="left-sidebar" style={{ width: leftWidth }}>
           <div className="sidebar-top-tabs">
             <div
@@ -2591,6 +4289,7 @@ export const App: React.FC = () => {
             )}
           </footer>
         </aside>
+        )}
 
         {/* Left Resizable Splitter */}
         <div
@@ -2602,8 +4301,178 @@ export const App: React.FC = () => {
           title={t("sidebar.resizeLeftTip")}
         />
 
-        {/* Center 3D Viewport */}
-        <main className="viewport-wrap" ref={viewportRef}>
+        {/* Center Stage: Supports Preview 3D or CAM (2D Vector / Split 2D+3D / 3D Model) */}
+        <div className="center-stage" ref={centerStageRef}>
+          {/* CAM Left/Full 2D Vector Pane */}
+          {activeWorkspace === "cam" && camViewMode !== "3d" && (
+            <div
+              className="cam-split-pane"
+              style={{
+                width: camViewMode === "split" ? `${camSplitX * 100}%` : "100%",
+                flexShrink: 0,
+              }}
+            >
+              <div className="cam-pane-badge">
+                <span className="cam-pane-badge-dot" />
+                <span>{t("cam.pane.vectorTitle")}</span>
+                <div className="cam-pane-mini-tabs">
+                  <button
+                    type="button"
+                    className={`cam-pane-mini-btn ${camShowGrid ? "active" : ""}`}
+                    onClick={() => setCamShowGrid((v) => !v)}
+                  >
+                    {t("cam.topbar.grid")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`cam-pane-mini-btn ${camShowPaths ? "active" : ""}`}
+                    onClick={() => setCamShowPaths((v) => !v)}
+                  >
+                    {t("cam.topbar.paths")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`cam-pane-mini-btn ${camShowOrder ? "active" : ""}`}
+                    onClick={() => setCamShowOrder((v) => !v)}
+                    title={t("cam.topbar.orderTip")}
+                  >
+                    {t("cam.topbar.order")}
+                  </button>
+                </div>
+              </div>
+              <CamCanvas2D
+                project={camProject}
+                selectedOpId={camSelectedOpId}
+                selectedLayerId={camSelectedLayerId}
+                selectedPathKeys={camSelectedPathKeys}
+                previewPaths={camResult?.preview_paths ?? []}
+                showGrid={camShowGrid}
+                showToolpaths={camShowPaths}
+                showOrder={camShowOrder}
+                darkMode={theme === "dark"}
+                canUndo={camUndoStack.length > 0}
+                onSelectOp={setCamSelectedOpId}
+                onSelectLayer={setCamSelectedLayerId}
+                onChangeSelectedPaths={setCamSelectedPathKeys}
+                onMoveOpCenter={(id, cx, cy) =>
+                  handleCamUpdateOp(id, (op) =>
+                    "center_x" in op.shape
+                      ? { ...op, shape: { ...op.shape, center_x: cx, center_y: cy } }
+                      : op
+                  )
+                }
+                onTranslatePolylines={(id, dx, dy) =>
+                  handleCamUpdateOp(id, (op) =>
+                    op.shape.kind === "polylines"
+                      ? {
+                          ...op,
+                          shape: {
+                            ...op.shape,
+                            paths: op.shape.paths.map((path) =>
+                              path.map(
+                                ([px, py]) =>
+                                  [
+                                    Number((px + dx).toFixed(3)),
+                                    Number((py + dy).toFixed(3)),
+                                  ] as [number, number]
+                              )
+                            ),
+                          },
+                        }
+                      : op
+                  )
+                }
+                onTranslateLayerPaths={handleCamTranslateLayerPaths}
+                onTranslateSelectedPaths={handleCamTranslateSelectedPaths}
+                onTranslateSelectedVertices={handleCamTranslateSelectedVertices}
+                onDeleteSelectedVertices={handleCamDeleteSelectedVertices}
+                onMoveOpToLayer={handleCamMoveOpToLayer}
+                onMoveLayerPathsToLayer={handleCamMoveLayerPathsToLayer}
+                onMoveSelectedPathsToLayer={handleCamMoveSelectedPathsToLayer}
+                onGroupSelectedPaths={handleCamGroupSelectedPaths}
+                onUngroupSelectedPaths={handleCamUngroupSelectedPaths}
+                onDeleteSelectedPaths={handleCamDeleteSelectedPaths}
+                onDuplicateOp={handleCamDuplicateOp}
+                onDeleteOp={handleCamDeleteOp}
+                onTransformSelectedLayer={handleCamTransformSelectedLayer}
+                onAlignSelectedLayer={handleCamAlignSelectedLayer}
+                onDistributeSelectedLayer={handleCamDistributeSelectedLayer}
+                onArraySelectedLayer={handleCamArraySelectedLayer}
+                onAutoCloseOpenPaths={handleCamAutoCloseOpenPaths}
+                onUndo={handleCamUndo}
+              />
+              {camViewMode === "2d" && toast && (
+                <div className="toast-banner">{toast}</div>
+              )}
+            </div>
+          )}
+
+          {/* Draggable 2D / 3D Split Handle */}
+          {activeWorkspace === "cam" && camViewMode === "split" && (
+            <div
+              className={`cam-split-handle ${resizingCamSplit ? "dragging" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setResizingCamSplit(true);
+              }}
+            />
+          )}
+
+          {/* Shared Live 3D Viewport (Preview full stage OR CAM Right/Full 3D Model Pane) */}
+          <main
+            className="viewport-wrap"
+            ref={viewportRef}
+            style={
+              activeWorkspace === "preview" || camViewMode !== "2d"
+                ? { flex: 1, minWidth: 0 }
+                : { display: "none" }
+            }
+          >
+            {/* CAM 3D Model Pane Header Badge */}
+            {activeWorkspace === "cam" && camViewMode !== "2d" && (
+              <div className="cam-pane-badge">
+                <span className="cam-pane-badge-dot model" />
+                <span>{t("cam.pane.modelTitle")}</span>
+                <div className="cam-pane-mini-tabs">
+                  <button
+                    type="button"
+                    className={`cam-pane-mini-btn ${viewMode === "solid" ? "active" : ""}`}
+                    onClick={() => setViewMode("solid")}
+                  >
+                    {t("topbar.mode.solid")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`cam-pane-mini-btn ${viewMode === "both" ? "active" : ""}`}
+                    onClick={() => setViewMode("both")}
+                  >
+                    {t("topbar.mode.both")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`cam-pane-mini-btn ${viewMode === "toolpath" ? "active" : ""}`}
+                    onClick={() => setViewMode("toolpath")}
+                  >
+                    {t("topbar.mode.toolpath")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`cam-pane-mini-btn ${showPlunges && viewMode !== "solid" ? "active" : ""}`}
+                    onClick={() => {
+                      if (viewMode === "solid") {
+                        setViewMode("both");
+                        setShowPlunges(true);
+                      } else {
+                        setShowPlunges((v) => !v);
+                      }
+                    }}
+                    title={t("topbar.plungesTip")}
+                  >
+                    {t("topbar.plunges")}
+                  </button>
+                </div>
+              </div>
+            )}
           <canvas
             ref={canvasRef}
             className={`viewport-canvas ${measureMode ? "measuring" : ""}`}
@@ -2666,6 +4535,23 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {/* 3D Toolpath Plunge / Machining Sequence Overlay */}
+          {(showSeqOrder || (showPlunges && viewMode !== "solid")) &&
+            plungePoints.length > 0 &&
+            !measureMode && (
+            <PlungeOverlay
+              plunges={plungePoints}
+              activeSegments={activeSegs}
+              activePlungeIndex={activePlungeIndex}
+              panes={activePanes}
+              projectInPane={projectWorldInPane}
+              onSelectPlunge={handleSelectPlunge}
+              showNavBar={activeWorkspace === "preview" && viewportLayout === "single"}
+              showSequenceNumbers={showSeqOrder}
+              darkMode={theme === "dark"}
+            />
+          )}
+
           {/* 3D CAD Surface Depth & Point-to-Point Measurement Overlay */}
           {(measureMode || measurements.length > 0) && (
             <MeasureOverlay
@@ -2701,8 +4587,8 @@ export const App: React.FC = () => {
             onMaximizePane={handleMaximizePane}
           />
 
-          {/* Subtle Top-Left File Badge + Microscope ROI Resampling Indicator (in Single View) */}
-          {program && !measureMode && viewportLayout === "single" && (
+          {/* Subtle Top-Left File Badge + Microscope ROI Resampling Indicator (in Preview Single View) */}
+          {activeWorkspace === "preview" && program && !measureMode && viewportLayout === "single" && (
             <div className="hud-file-pill">
               <span className="dot" />
               <span>{program.stats.file_name}</span>
@@ -2759,8 +4645,8 @@ export const App: React.FC = () => {
 
           {toast && <div className="toast-banner">{toast}</div>}
 
-          {/* Compact Floating Playback & Single-Step Dock */}
-          {program && (
+          {/* Compact Floating Playback & Single-Step Dock (Preview Workspace only) */}
+          {activeWorkspace === "preview" && program && (
             <div className="hud-dock">
               <div className="dock-transport">
                 <button
@@ -2863,9 +4749,44 @@ export const App: React.FC = () => {
             </div>
           )}
         </main>
+        </div>
 
-        {/* Resizable Virtualized Right G-Code Panel */}
-        {showGcodePanel && program && (
+        {/* Right Column: CAM Operation Inspector (3rd Column in Toolpath Studio) */}
+        {activeWorkspace === "cam" && (
+          <>
+            <div
+              className={`resize-handle ${resizingSide === "right" ? "dragging" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setResizingSide("right");
+              }}
+              title={t("sidebar.resizeRightTip")}
+            />
+            <CamInspectorPanel
+              width={rightWidth}
+              selectedOp={
+                camProject.operations.find((o) => o.id === camSelectedOpId) ??
+                camProject.operations[0] ??
+                null
+              }
+              layers={camProject.layers}
+              allOperations={camProject.operations}
+              stockX={camProject.stock.max[0] - camProject.stock.min[0]}
+              stockY={camProject.stock.max[1] - camProject.stock.min[1]}
+              selectedPathCount={camSelectedPathKeys.length}
+              camBusy={camBusy}
+              onUpdateOp={handleCamUpdateOp}
+              onBindOpToLayer={handleCamBindOpToLayer}
+              onBindOpToSelectedPaths={handleCamBindOpToSelectedPaths}
+              onGenerateToolpath={() => void runCamGenerate(false)}
+              onImportVectorFile={(f, opId) => void handleCamImportVectorFile(f, opId)}
+              onToast={showToast}
+            />
+          </>
+        )}
+
+        {/* Resizable Virtualized Right G-Code Panel (Preview Workspace) */}
+        {activeWorkspace === "preview" && showGcodePanel && program && (
           <>
             <div
               className={`resize-handle ${resizingSide === "right" ? "dragging" : ""}`}

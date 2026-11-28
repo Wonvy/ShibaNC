@@ -183,6 +183,9 @@ export function parseGcodeInBrowser(text: string, fileName: string, fileExt: str
   let cutTimeSec = 0;
   const cutMin: [number, number, number] = [Infinity, Infinity, Infinity];
   const cutMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  let lateralZMax = -Infinity;
+  let hasLateralCut = false;
+  let cutSegBelowZero = 0;
 
   const pushRaw = (
     p0: [number, number, number],
@@ -228,6 +231,13 @@ export function parseGcodeInBrowser(text: string, fileName: string, fileExt: str
       cutSegs++;
       cutLen += dist;
       cutTimeSec += (dist / Math.max(feed, 10)) * 60;
+      if (p1[2] <= 0.05) {
+        cutSegBelowZero++;
+      }
+      if (dx * dx + dy * dy > 0.0004) {
+        hasLateralCut = true;
+        lateralZMax = Math.max(lateralZMax, Math.min(p0[2], p1[2]));
+      }
       for (let a = 0; a < 3; a++) {
         cutMin[a] = Math.min(cutMin[a], p0[a], p1[a]);
         cutMax[a] = Math.max(cutMax[a], p0[a], p1[a]);
@@ -280,6 +290,25 @@ export function parseGcodeInBrowser(text: string, fileName: string, fileExt: str
             min: [-nums[3], -nums[4], -nums[5]],
             max: [nums[0] - nums[3], nums[1] - nums[4], nums[2] - nums[5]],
           };
+        }
+      } else if (!stockHint && up.includes("STOCK:") && up.includes("MIN=") && up.includes("MAX=")) {
+        const minIdx = up.indexOf("MIN=");
+        const maxIdx = up.indexOf("MAX=");
+        if (minIdx >= 0 && maxIdx > minIdx) {
+          const minNums = (up.slice(minIdx + 4, maxIdx).match(/[+-]?\d+\.?\d*/g) || []).map(Number);
+          const maxNums = (up.slice(maxIdx + 4).match(/[+-]?\d+\.?\d*/g) || []).map(Number);
+          if (
+            minNums.length >= 3 &&
+            maxNums.length >= 3 &&
+            maxNums[0] > minNums[0] + 0.1 &&
+            maxNums[1] > minNums[1] + 0.1 &&
+            maxNums[2] > minNums[2] + 0.05
+          ) {
+            stockHint = {
+              min: [minNums[0], minNums[1], minNums[2]],
+              max: [maxNums[0], maxNums[1], maxNums[2]],
+            };
+          }
         }
       }
       if (up.includes("D=")) {
@@ -447,11 +476,23 @@ export function parseGcodeInBrowser(text: string, fileName: string, fileExt: str
       };
 
   const pad = tool.diameter * 0.5 + 3.0;
+  const engagedZMax = hasLateralCut ? lateralZMax : cutMax[2];
+  const isTopZero =
+    cutMin[2] < -0.02 &&
+    (engagedZMax <= 0.5 || (cutSegs > 0 && cutSegBelowZero * 2 >= cutSegs));
+  const inferredZTop = isTopZero
+    ? Math.max(0.0, cutMin[2] + 0.5)
+    : Math.max(engagedZMax, cutMin[2] + 0.5);
+  const inferredCutDepth = Math.max(inferredZTop - cutMin[2], 1.0);
+  const inferredZMin =
+    cutMin[2] >= 0.0 && cutMin[2] < 3.0
+      ? 0.0
+      : cutMin[2] - Math.min(Math.max(inferredCutDepth * 0.25, 1.5), 8.0);
   const stock: StockSpec = stockHint
     ? { min: stockHint.min, max: stockHint.max, inferred: false }
     : {
-        min: [cutMin[0] - pad, cutMin[1] - pad, cutMin[2] - 3.0],
-        max: [cutMax[0] + pad, cutMax[1] + pad, cutMin[2] < 0 && cutMax[2] <= 0.5 ? 0 : cutMax[2]],
+        min: [cutMin[0] - pad, cutMin[1] - pad, inferredZMin],
+        max: [cutMax[0] + pad, cutMax[1] + pad, inferredZTop],
         inferred: true,
       };
 

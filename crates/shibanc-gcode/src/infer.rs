@@ -38,6 +38,23 @@ impl HeaderHints {
             }
         }
 
+        // 1b. ShibaNC CAM header comment:
+        // e.g. (Stock: X=100.000 Y=80.000 Z=10.000 Min=-50.000,-40.000,-10.000 Max=50.000,40.000,0.000)
+        if self.stock_min.is_none() && up.contains("STOCK:") && up.contains("MIN=") && up.contains("MAX=") {
+            if let (Some(min_idx), Some(max_idx)) = (up.find("MIN="), up.find("MAX=")) {
+                let min_nums = extract_floats(&up[min_idx + 4..max_idx]);
+                let max_nums = extract_floats(&up[max_idx + 4..]);
+                if min_nums.len() >= 3 && max_nums.len() >= 3 {
+                    let smin = [min_nums[0], min_nums[1], min_nums[2]];
+                    let smax = [max_nums[0], max_nums[1], max_nums[2]];
+                    if smax[0] > smin[0] + 0.1 && smax[1] > smin[1] + 0.1 && smax[2] > smin[2] + 0.05 {
+                        self.stock_min = Some(smin);
+                        self.stock_max = Some(smax);
+                    }
+                }
+            }
+        }
+
         // 2. Fusion 360 / HSM tool comment:
         // e.g. (T1  D=6. CR=3. - ZMIN=-14.5 - ball end mill)
         // or   (T2 D=3.175 CR=0.25 TAPER=3.5deg - tapered mill)
@@ -131,6 +148,12 @@ pub fn infer_stock_and_tool(
     let mut min_c = [f32::INFINITY; 3];
     let mut max_c = [f32::NEG_INFINITY; 3];
     let mut has_cut = false;
+    // Track Z of actual lateral cutting moves separately so vertical G1 plunges/retracts
+    // starting or ending at Safe-Z (e.g. G0 Z+5 -> G1 Z-2.5) never pollute stock top Z!
+    let mut lateral_z_max = f32::NEG_INFINITY;
+    let mut has_lateral_cut = false;
+    let mut cut_seg_total = 0usize;
+    let mut cut_seg_below_zero = 0usize;
 
     // Sample cutting segments for geometric heuristics (stepover & continuous 3D Z ratio)
     let mut z_sloped_moves = 0usize;
@@ -146,12 +169,24 @@ pub fn infer_stock_and_tool(
             continue;
         }
         has_cut = true;
+        cut_seg_total += 1;
+        if seg.z1 <= 0.05 {
+            cut_seg_below_zero += 1;
+        }
         min_c[0] = min_c[0].min(seg.x0).min(seg.x1);
         min_c[1] = min_c[1].min(seg.y0).min(seg.y1);
         min_c[2] = min_c[2].min(seg.z0).min(seg.z1);
         max_c[0] = max_c[0].max(seg.x0).max(seg.x1);
         max_c[1] = max_c[1].max(seg.y0).max(seg.y1);
         max_c[2] = max_c[2].max(seg.z0).max(seg.z1);
+
+        let dx_all = seg.x1 - seg.x0;
+        let dy_all = seg.y1 - seg.y0;
+        if dx_all * dx_all + dy_all * dy_all > 0.0004 {
+            has_lateral_cut = true;
+            // Using min(z0, z1) ignores ramp-start safe Z while preserving flat/3D cut elevation
+            lateral_z_max = lateral_z_max.max(seg.z0.min(seg.z1));
+        }
 
         if idx % stride == 0 {
             let dx = seg.x1 - seg.x0;
@@ -314,12 +349,15 @@ pub fn infer_stock_and_tool(
         let tool_r = tool.diameter * 0.5;
         let pad_xy = (tool_r + span_max * 0.035).clamp(1.5, 12.0);
         // Stock top Z: in 95% of 3-axis G-code, Z=0 is either workpiece top or spoilboard bottom.
-        // If min_c[2] < 0 and max_c[2] <= 0.5, Z=0 is clearly Stock Top!
-        // If min_c[2] >= 0 (spoilboard Z=0 convention), Stock Top is max_c[2] (highest cut surface).
-        let z_top = if min_c[2] < -0.02 && max_c[2] <= 0.5 {
+        // Use lateral_z_max (excluding vertical plunge/retract moves from Safe-Z) so G0 Z+5 -> G1 Z-2.5
+        // does not shift stock top up to the rapid clearance plane!
+        let engaged_z_max = if has_lateral_cut { lateral_z_max } else { max_c[2] };
+        let is_top_zero = min_c[2] < -0.02
+            && (engaged_z_max <= 0.5 || (cut_seg_total > 0 && cut_seg_below_zero * 2 >= cut_seg_total));
+        let z_top = if is_top_zero {
             0.0f32.max(min_c[2] + 0.5)
         } else {
-            max_c[2]
+            engaged_z_max.max(min_c[2] + 0.5)
         };
         let cut_depth = (z_top - min_c[2]).max(1.0);
         let z_bottom_margin = (cut_depth * 0.25).clamp(1.5, 8.0);
@@ -338,4 +376,85 @@ pub fn infer_stock_and_tool(
     };
 
     (stock, tool)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parse_bytes;
+
+    #[test]
+    fn infer_top_zero_ignores_safe_z_plunge() {
+        // Classic Top-Z0 program without STOCK/BLOCK header:
+        // Safe Z = +5.0, plunges vertically to -2.5, -5.0, -7.5, -10.0
+        let nc = "\
+G90 G21 G17
+G0 Z5.000
+G0 X0.000 Y0.000
+G1 Z-2.500 F400
+G1 X40.000 Y0.000 F1800
+G1 X40.000 Y30.000
+G0 Z5.000
+G0 X0.000 Y0.000
+G1 Z-10.000 F400
+G1 X40.000 Y0.000 F1800
+G0 Z10.000
+M30
+";
+        let prog = parse_bytes(nc.as_bytes(), "test_top_z0.nc", "nc").unwrap();
+        assert!(
+            prog.stock.max[2].abs() < 1e-3,
+            "Expected stock top Z = 0.0, got {}",
+            prog.stock.max[2]
+        );
+        assert!(
+            prog.stock.min[2] <= -10.0,
+            "Expected stock bottom Z <= -10.0, got {}",
+            prog.stock.min[2]
+        );
+    }
+
+    #[test]
+    fn infer_bottom_zero_spoilboard_ignores_safe_z() {
+        // Bottom-Z0 (spoilboard) program: 10mm board, safe Z = +20.0, cuts at Z=7.5..0.0
+        let nc = "\
+G90 G21 G17
+G0 Z20.000
+G0 X0.000 Y0.000
+G1 Z7.500 F400
+G1 X50.000 Y0.000 F1800
+G1 Z0.000 F400
+G1 X0.000 Y0.000 F1800
+G0 Z20.000
+M30
+";
+        let prog = parse_bytes(nc.as_bytes(), "test_spoilboard.nc", "nc").unwrap();
+        assert!(
+            prog.stock.min[2].abs() < 1e-3,
+            "Expected spoilboard stock bottom Z = 0.0, got {}",
+            prog.stock.min[2]
+        );
+        assert!(
+            (prog.stock.max[2] - 7.5).abs() < 1e-3,
+            "Expected spoilboard stock top Z = 7.5 (not Safe-Z 20.0), got {}",
+            prog.stock.max[2]
+        );
+    }
+
+    #[test]
+    fn parses_shibanc_cam_stock_comment() {
+        let nc = "\
+(Generated by ShibaNC CAM Studio)
+(Stock: X=100.000 Y=80.000 Z=10.000 Min=-50.000,-40.000,-10.000 Max=50.000,40.000,0.000)
+G90 G21 G17
+G0 Z5.000
+G0 X0 Y0
+G1 Z-10.000 F400
+G1 X20 Y0 F1500
+M30
+";
+        let prog = parse_bytes(nc.as_bytes(), "cam_out.nc", "nc").unwrap();
+        assert!(!prog.stock.inferred);
+        assert!((prog.stock.min[2] - (-10.0)).abs() < 1e-3);
+        assert!(prog.stock.max[2].abs() < 1e-3);
+    }
 }

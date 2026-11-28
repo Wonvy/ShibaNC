@@ -15,6 +15,7 @@ ManifestDPIAwareness PerMonitorV2
 !include MUI2.nsh
 !include FileFunc.nsh
 !include x64.nsh
+!include WinVer.nsh
 !include WordFunc.nsh
 !include nsDialogs.nsh
 !include "utils.nsh"
@@ -31,6 +32,8 @@ ${StrLoc}
 {{/if}}
 
 !define WEBVIEW2APPGUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!define WEBVIEW2_WIN7_X64_PATH "catalog.s.download.windowsupdate.com/c/msdownload/update/software/updt/2023/09/microsoftedgestandaloneinstallerx64_1c890b4b8dd6b7c93da98ebdc08ecdc5e30e50cb.exe"
+!define WEBVIEW2_WIN7_X86_PATH "catalog.s.download.windowsupdate.com/c/msdownload/update/software/updt/2023/09/microsoftedgestandaloneinstallerx86_179f59bc54d73843d9288a9fd5609de0e507b911.exe"
 !define SHIBANC_THUMB_CLSID "{8F4B9E3A-6D21-4C8E-9A54-71C2E5F0B108}"
 !define SHELL_THUMB_HANDLER "{e357fccd-a995-4576-b01f-234630154e96}"
 !define SHIBANC_PROG_ID "ShibaNC.GCodeFile"
@@ -621,18 +624,49 @@ Section WebView2
   ${If} $4 == ""
     ${If} $UpdateMode <> 1
       !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Pop $0
-        ${If} $0 == "success"
-          DetailPrint "$(webview2DownloadSuccess)"
+        ${IfNot} ${AtLeastWin10}
+          ; Windows 7 / 8 / 8.1: Microsoft's latest evergreen bootstrapper dropped Win7 support
+          ; (crashes with missing KERNEL32!PackageIdFromFullName). Download the final official
+          ; Win7-compatible WebView2 Runtime v109.0.1518.140 standalone installer instead.
+          Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller109.exe"
+          DetailPrint "$(webview2Downloading)"
+          ${If} ${RunningX64}
+            NSISdl::download "https://${WEBVIEW2_WIN7_X64_PATH}" "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller109.exe"
+            Pop $0
+            ${If} $0 != "success"
+              NSISdl::download "http://${WEBVIEW2_WIN7_X64_PATH}" "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller109.exe"
+              Pop $0
+            ${EndIf}
+          ${Else}
+            NSISdl::download "https://${WEBVIEW2_WIN7_X86_PATH}" "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller109.exe"
+            Pop $0
+            ${If} $0 != "success"
+              NSISdl::download "http://${WEBVIEW2_WIN7_X86_PATH}" "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller109.exe"
+              Pop $0
+            ${EndIf}
+          ${EndIf}
+          ${If} $0 == "success"
+            DetailPrint "$(webview2DownloadSuccess)"
+          ${Else}
+            DetailPrint "$(webview2DownloadError)"
+            Abort "$(webview2AbortError)"
+          ${EndIf}
+          StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller109.exe"
+          Goto install_webview2_win7
         ${Else}
-          DetailPrint "$(webview2DownloadError)"
-          Abort "$(webview2AbortError)"
+          Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+          DetailPrint "$(webview2Downloading)"
+          NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+          Pop $0
+          ${If} $0 == "success"
+            DetailPrint "$(webview2DownloadSuccess)"
+          ${Else}
+            DetailPrint "$(webview2DownloadError)"
+            Abort "$(webview2AbortError)"
+          ${EndIf}
+          StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+          Goto install_webview2
         ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
@@ -653,9 +687,20 @@ Section WebView2
 
       Goto webview2_done
 
+      install_webview2_win7:
+        DetailPrint "$(installingWebview2)"
+        ExecWait `"$6" ${WEBVIEW2INSTALLERARGS} /install "appguid=${WEBVIEW2APPGUID}&needsadmin=prefers&appname=Microsoft%20Edge%20WebView2%20Runtime"` $1
+        ${If} $1 = 0
+          DetailPrint "$(webview2InstallSuccess)"
+        ${Else}
+          DetailPrint "$(webview2InstallError)"
+          Abort "$(webview2AbortError)"
+        ${EndIf}
+        Goto webview2_done
+
       install_webview2:
         DetailPrint "$(installingWebview2)"
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+        ExecWait `"$6" ${WEBVIEW2INSTALLERARGS} /install` $1
         ${If} $1 = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
@@ -736,6 +781,7 @@ Section Install
 
   ${If} $OptEnableThumb = 1
     WriteRegStr HKCU "Software\Classes\CLSID\${SHIBANC_THUMB_CLSID}" "" "ShibaNC 3D G-Code Thumbnail Provider"
+    WriteRegDWORD HKCU "Software\Classes\CLSID\${SHIBANC_THUMB_CLSID}" "DisableProcessIsolation" 1
     WriteRegStr HKCU "Software\Classes\CLSID\${SHIBANC_THUMB_CLSID}\InprocServer32" "" "$INSTDIR\shibanc_thumb_win.dll"
     WriteRegStr HKCU "Software\Classes\CLSID\${SHIBANC_THUMB_CLSID}\InprocServer32" "ThreadingModel" "Both"
     WriteRegStr HKCU "Software\Classes\${SHIBANC_PROG_ID}\ShellEx\${SHELL_THUMB_HANDLER}" "" "${SHIBANC_THUMB_CLSID}"

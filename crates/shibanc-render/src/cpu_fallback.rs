@@ -1,7 +1,6 @@
 //! Multi-threaded CPU heightfield + studio normal shader fallback for restricted OS sandboxes without GPU access.
 
 use glam::{Mat4, Vec3, Vec4};
-use rayon::prelude::*;
 use shibanc_gcode::ParsedProgram;
 
 use crate::types::{MaterialPreset, RenderOptions};
@@ -100,8 +99,8 @@ pub fn render_cpu_fallback(program: &ParsedProgram, opts: &RenderOptions, file_e
     let vp = proj * view;
 
     let mut rgba = vec![0u8; w * h * 4];
-    // Dark studio gradient background
-    rgba.par_chunks_exact_mut(w * 4)
+    // Dark studio gradient background (single-threaded: safe inside Windows Explorer COM DLLs)
+    rgba.chunks_exact_mut(w * 4)
         .enumerate()
         .for_each(|(py, row)| {
             let v = (py as f32) / (h as f32);
@@ -151,10 +150,17 @@ pub fn render_cpu_fallback(program: &ParsedProgram, opts: &RenderOptions, file_e
                 let cb = (col.z * 255.0) as u8;
 
                 if let (Some(s0), Some(s1), Some(s2)) = (to_screen(a), to_screen(b), to_screen(c)) {
-                    let min_px = (s0.0.min(s1.0).min(s2.0).floor() as isize).max(0) as usize;
-                    let max_px = (s0.0.max(s1.0).max(s2.0).ceil() as isize).min((w - 1) as isize) as usize;
-                    let min_py = (s0.1.min(s1.1).min(s2.1).floor() as isize).max(0) as usize;
-                    let max_py = (s0.1.max(s1.1).max(s2.1).ceil() as isize).min((h - 1) as isize) as usize;
+                    let min_px_i = (s0.0.min(s1.0).min(s2.0).floor() as isize).max(0);
+                    let max_px_i = (s0.0.max(s1.0).max(s2.0).ceil() as isize).min((w - 1) as isize);
+                    let min_py_i = (s0.1.min(s1.1).min(s2.1).floor() as isize).max(0);
+                    let max_py_i = (s0.1.max(s1.1).max(s2.1).ceil() as isize).min((h - 1) as isize);
+                    if min_px_i > max_px_i || min_py_i > max_py_i {
+                        continue;
+                    }
+                    let min_px = min_px_i as usize;
+                    let max_px = max_px_i as usize;
+                    let min_py = min_py_i as usize;
+                    let max_py = max_py_i as usize;
                     let area = (s1.0 - s0.0) * (s2.1 - s0.1) - (s1.1 - s0.1) * (s2.0 - s0.0);
                     if area.abs() < 1e-4 {
                         continue;

@@ -152,38 +152,52 @@ body,
   color: var(--foreground);
 }
 
-/* Header (Streamlined 3-Zone shadcn Studio Navbar) */
+/* Header (Streamlined 3-Zone shadcn Studio Navbar — never wraps button labels) */
 .topbar {
   height: 46px;
   background: var(--background);
   border-bottom: 1px solid var(--border);
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  display: flex;
   align-items: center;
-  padding: 0 12px;
-  gap: 12px;
+  justify-content: space-between;
+  padding: 0 10px;
+  gap: 8px;
   z-index: 30;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.topbar::-webkit-scrollbar {
+  display: none;
 }
 
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
-  justify-self: start;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .toolbar-center {
   display: flex;
   align-items: center;
   gap: 4px;
-  justify-self: center;
+  flex-shrink: 0;
 }
 
 .toolbar-right {
   display: flex;
   align-items: center;
   gap: 4px;
-  justify-self: end;
+  flex-shrink: 0;
+}
+
+.topbar .sh-btn,
+.topbar .sh-tab,
+.topbar .sh-tabs {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Split Primary Button ([ 打开文件 | ▾ ]) */
@@ -2702,4 +2716,1660 @@ html[lang^="zh"] .inline-row-label {
   max-height: 76px;
   overflow-y: auto;
   white-space: pre-wrap;
+}
+
+/* Top-Level Major Workspace Switcher (Preview | Toolpath Studio) */
+.sh-workspace-tabs {
+  display: inline-flex;
+  align-items: center;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.sh-workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  white-space: nowrap;
+}
+
+.sh-workspace-tab:hover {
+  color: var(--foreground);
+}
+
+.sh-workspace-tab.active {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+
+/* CAM Studio Sidebar & 2D Canvas */
+.cam-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  margin-bottom: 6px;
+}
+
+.cam-add-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.cam-add-btn {
+  height: 26px;
+  padding: 0 4px;
+  font-size: 11px;
+  gap: 2px;
+  justify-content: center;
+  border: 1px solid var(--border);
+}
+
+.cam-op-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.cam-op-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.cam-op-item:hover {
+  background: var(--item-hover);
+}
+
+.cam-op-item.selected {
+  background: var(--item-selected);
+  border-color: var(--item-selected-border);
+}
+
+.cam-op-item.disabled {
+  opacity: 0.52;
+}
+
+.cam-op-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cam-op-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cam-op-sub {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cam-op-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.cam-op-item:not(:hover):not(.selected) .cam-op-actions {
+  display: none;
+}
+
+.cam-op-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.cam-op-icon-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.cam-op-icon-btn.danger:hover:not(:disabled) {
+  color: #ef4444;
+}
+
+.cam-op-icon-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.cam-param-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.cam-param-label {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.cam-param-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--muted);
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  padding: 0 6px;
+  height: 24px;
+}
+
+.cam-num-input {
+  width: 62px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: text;
+}
+
+.cam-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--input);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+}
+
+.cam-xy-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.cam-xy-pair .cam-num-input {
+  width: 44px;
+}
+
+.cam-asset-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cam-asset-badge {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cam-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--viewport-bg);
+}
+
+.cam-canvas-2d {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.cam-canvas-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  box-shadow: var(--shadow-sm);
+  white-space: nowrap;
+  max-width: calc(100% - 24px);
+}
+
+.cam-select-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--input);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.cam-select-input:focus {
+  border-color: var(--ring);
+}
+
+.cam-canvas-empty-overlay {
+  position: absolute;
+  left: 50%;
+  bottom: 54px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  background: var(--glass-bg);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  border-radius: 999px;
+  padding: 5px 14px;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+}
+
+.cam-hud-coord {
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.cam-hud-sel-badge {
+  background: rgba(14, 165, 233, 0.16);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.cam-hud-nudge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+.cam-hud-nudge-input {
+  width: 46px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid var(--input);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+}
+
+.cam-hud-nudge-input:focus {
+  border-color: var(--ring);
+}
+
+.cam-nudge-presets {
+  display: flex;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.cam-nudge-preset-btn {
+  flex: 1;
+  height: 21px;
+  padding: 0 2px;
+  font-size: 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.cam-nudge-preset-btn.active,
+.cam-nudge-preset-btn:hover {
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #38bdf8;
+}
+
+.cam-measure-pill {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-sm);
+  font-size: 11px;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cam-measure-pill-val {
+  font-weight: 600;
+  color: #f59e0b;
+}
+
+.cam-measure-pill-sub {
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+}
+
+/* Visual 2x2 Graphical Operation Type Picker & Live Schematic Banner */
+.cam-visual-add-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.cam-visual-op-card {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.cam-visual-op-card:hover {
+  background: var(--item-hover);
+  border-color: var(--item-selected-border);
+}
+
+.cam-visual-op-card:active {
+  transform: translateY(0.5px);
+}
+
+.cam-visual-op-glyph {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  background: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--foreground);
+}
+
+.cam-visual-op-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cam-visual-op-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.cam-visual-op-desc {
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--muted-foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cam-op-glyph-mini {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--foreground);
+}
+
+.cam-schematic-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  margin-bottom: 10px;
+}
+
+.cam-schematic-svg {
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--foreground);
+}
+
+.cam-schematic-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cam-schematic-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.cam-schematic-desc {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+}
+
+.cam-schematic-meta {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #0ea5e9;
+  font-variant-numeric: tabular-nums;
+}
+
+.cam-vector-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+/* 3-Column CAM Center Stage (2D Vector | Draggable Splitter | 3D Model) & Right Inspector */
+.center-stage {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  background: var(--viewport-bg);
+}
+
+.cam-split-pane {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.cam-split-handle {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: var(--border);
+  position: relative;
+  z-index: 12;
+  transition: background 0.14s ease;
+}
+
+.cam-split-handle:hover,
+.cam-split-handle.dragging {
+  background: #0ea5e9;
+}
+
+.cam-pane-badge {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--glass-bg);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+
+.cam-pane-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #0ea5e9;
+}
+
+.cam-pane-badge-dot.model {
+  background: #10b981;
+}
+
+.cam-pane-mini-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+
+.cam-pane-mini-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.cam-pane-mini-btn:hover {
+  color: var(--foreground);
+}
+
+.cam-pane-mini-btn.active {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.cam-right-sidebar {
+  height: 100%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.cam-right-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.cam-right-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.cam-right-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--input);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  user-select: text;
+}
+
+.cam-empty-hint {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  text-align: center;
+  padding: 32px 12px;
+}
+
+/* Unified Sticky Dual-View Live Parameter & Entry Preview Card */
+.cam-sticky-preview {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--background);
+  padding-bottom: 8px;
+}
+
+.cam-geom-bind-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.cam-geom-bind-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--foreground);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cam-geom-bind-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.cam-pass-box {
+  margin: 6px 0 8px;
+  padding: 7px;
+  border-radius: 8px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cam-pass-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+.cam-pass-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cam-pass-row {
+  display: grid;
+  grid-template-columns: 24px 1fr 1fr 48px 22px;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+.cam-pass-idx {
+  font-weight: 600;
+  color: #0ea5e9;
+  font-variant-numeric: tabular-nums;
+}
+
+.cam-pass-input {
+  width: 100%;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid var(--input);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+
+.cam-pass-input:focus {
+  border-color: var(--ring);
+}
+
+.cam-pass-cum {
+  font-size: 10px;
+  color: var(--muted-foreground);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cam-pass-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.cam-inspector-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  flex-shrink: 0;
+}
+
+.cam-live-preview-card {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cam-live-preview-svgs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.cam-live-svg-box {
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  color: var(--foreground);
+}
+
+.cam-live-preview-caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+  padding: 0 2px;
+}
+
+.cam-caption-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #0ea5e9;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.cam-caption-dot.active {
+  background: #10b981;
+  transform: scale(1.25);
+}
+
+.cam-caption-text {
+  color: var(--foreground);
+  font-size: 10.5px;
+}
+
+/* Visual Icon Tabs for Profile Side & Entry Mode */
+.cam-visual-choice-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0;
+}
+
+.cam-icon-tabs-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.cam-icon-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.cam-icon-tab:hover {
+  color: var(--foreground);
+  background: var(--item-hover);
+}
+
+.cam-icon-tab.active {
+  background: var(--item-selected);
+  border-color: var(--item-selected-border);
+  color: var(--foreground);
+}
+
+/* Merge Toolpaths Stack Header & Multi-Select Checkbox */
+.cam-stack-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.cam-merge-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  gap: 4px;
+  border: 1px solid var(--border);
+}
+
+.cam-op-check {
+  width: 13px;
+  height: 13px;
+  accent-color: #0ea5e9;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* 9-Point Visual Entry Position Picker Map */
+.cam-entry-map-card {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  padding: 8px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.cam-entry-map-svg {
+  display: block;
+  border-radius: 6px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  width: 100%;
+  height: auto;
+  max-width: 220px;
+}
+
+.cam-entry-map-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  padding: 0 2px;
+}
+
+.cam-entry-map-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.cam-entry-map-tip {
+  font-size: 10px;
+  color: var(--muted-foreground);
+}
+
+.cam-inspector-tabs {
+  margin-top: 6px;
+}
+
+/* DXF-Style Layer Panel & 2D Canvas Right-Click Context Menu */
+.cam-layer-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  margin-bottom: 8px;
+}
+
+.cam-layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cam-layer-item {
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cam-layer-item.hidden-layer {
+  opacity: 0.48;
+}
+
+.cam-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cam-layer-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+}
+
+.cam-layer-name-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  user-select: text;
+}
+
+.cam-layer-name-input:focus {
+  background: var(--muted);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.cam-layer-count {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cam-color-palette {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.cam-color-chip {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid transparent;
+  cursor: pointer;
+}
+
+.cam-color-chip.active {
+  border-color: var(--foreground);
+  transform: scale(1.1);
+}
+
+.cam-color-custom {
+  width: 20px;
+  height: 18px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.cam-ctx-menu {
+  position: absolute;
+  z-index: 40;
+  width: 188px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--popover-surface);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--dropdown-shadow);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cam-ctx-header {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--foreground);
+  padding: 3px 7px 5px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cam-ctx-section-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  padding: 3px 7px 2px;
+}
+
+.cam-ctx-layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.cam-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 11.5px;
+  padding: 5px 7px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cam-ctx-item:hover:not(:disabled) {
+  background: var(--item-hover);
+}
+
+.cam-ctx-item.active {
+  background: var(--item-selected);
+}
+
+.cam-ctx-item.danger:hover:not(:disabled) {
+  color: #ef4444;
+}
+
+.cam-ctx-item:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.cam-ctx-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.cam-ctx-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cam-ctx-check {
+  font-size: 11px;
+  color: #0ea5e9;
+  font-weight: 600;
+}
+
+.cam-dxf-dims {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.cam-dxf-dims b {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.cam-transform-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.cam-tf-btn {
+  height: 26px;
+  font-size: 11px;
+  gap: 5px;
+  justify-content: center;
+  border: 1px solid var(--border);
+}
+
+/* Layer Path Picker inside Right Inspector & Preview Scope Filter */
+.cam-layer-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cam-layer-pick-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.cam-layer-pick-btn:hover {
+  background: var(--item-hover);
+}
+
+.cam-layer-pick-btn.active {
+  background: var(--item-selected);
+  border-color: var(--item-selected-border);
+  font-weight: 500;
+}
+
+.cam-scope-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  margin-bottom: 6px;
+}
+
+.cam-op-seq {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  color: #0ea5e9;
+  font-variant-numeric: tabular-nums;
+  margin-right: 2px;
+}
+
+/* Floating Left 2D CAD Edit Toolbar & Closure Check Pill */
+.cam-2d-toolrail {
+  position: absolute;
+  left: 12px;
+  top: 52px;
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--glass-bg);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-sm);
+}
+
+.cam-rail-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.cam-rail-btn[data-tip]:not(.popover-open):hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 60;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--popover-surface);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.cam-rail-btn:hover:not(:disabled) {
+  background: var(--item-hover);
+  color: var(--foreground);
+}
+
+.cam-rail-btn.active {
+  background: var(--item-selected);
+  color: #0ea5e9;
+}
+
+.cam-rail-btn.active.warn {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+
+.cam-rail-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.cam-rail-sep {
+  width: 18px;
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+
+.cam-rail-anchor {
+  position: relative;
+}
+
+.cam-rail-popover {
+  position: absolute;
+  left: 38px;
+  top: 0;
+  width: 210px;
+  padding: 8px;
+  border-radius: 9px;
+  background: var(--popover-surface);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--dropdown-shadow);
+  z-index: 30;
+}
+
+.cam-rail-pop-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-bottom: 6px;
+}
+
+.cam-align-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.cam-dist-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.cam-pop-btn {
+  height: 24px;
+  padding: 0 4px;
+  font-size: 10.5px;
+  justify-content: center;
+  border: 1px solid var(--border);
+}
+
+.cam-pop-icon-btn {
+  position: relative;
+  height: 28px;
+  width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.cam-pop-icon-btn:hover {
+  background: var(--item-selected);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #0ea5e9;
+}
+
+.cam-pop-icon-btn[data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 70;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--popover-surface);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.cam-array-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.cam-array-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+.cam-array-field input {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--input);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 11.5px;
+  outline: none;
+  user-select: text;
+}
+
+.cam-closure-pill {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  backdrop-filter: blur(10px);
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.cam-closure-pill.has-issues {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  color: #ef4444;
+}
+
+.cam-closure-pill.all-closed {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.42);
+  color: #10b981;
+}
+
+.cam-closure-fix-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+/* 3D Toolpath Plunge / Entry Point Overlay */
+.plunge-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+  overflow: hidden;
+}
+
+.plunge-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.plunge-marker-group {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.plunge-svg-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  fill: #f59e0b;
+  paint-order: stroke;
+  stroke: rgba(9, 9, 11, 0.88);
+  stroke-width: 2.8px;
+  stroke-linejoin: round;
+}
+
+[data-theme="light"] .plunge-svg-label {
+  fill: #d97706;
+  stroke: rgba(255, 255, 255, 0.94);
+}
+
+.plunge-svg-label.active {
+  fill: #fbbf24;
+  font-size: 11.5px;
+}
+
+[data-theme="light"] .plunge-svg-label.active {
+  fill: #b45309;
+}
+
+.plunge-tooltip {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  min-width: 190px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--popover-surface);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.plunge-tooltip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.plunge-tooltip-idx {
+  color: #f59e0b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.plunge-tooltip-kind {
+  color: var(--foreground);
+}
+
+.plunge-tooltip-line {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.plunge-tooltip-coords {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted-foreground);
+}
+
+.plunge-tooltip-coords b {
+  color: var(--foreground);
+}
+
+.plunge-tooltip-hint {
+  margin-top: 2px;
+  font-size: 10px;
+  color: #f59e0b;
+}
+
+.plunge-nav-pill {
+  position: absolute;
+  top: 48px;
+  left: 14px;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 9999px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  box-shadow: var(--shadow-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.plunge-nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+}
+
+.plunge-nav-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.plunge-capped-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 9999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+  font-weight: 600;
+}
+
+.plunge-nav-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+}
+
+.plunge-nav-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.plunge-nav-btn:hover {
+  background: var(--item-hover);
+  border-color: var(--border);
 }

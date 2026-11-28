@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use image::{ImageBuffer, ImageFormat, Rgba};
 use serde::Serialize;
+use shibanc_cam::{build_cam_project, CamBuildOutput, CamPreviewPolyline, CamProject};
 use shibanc_gcode::{
     generate_mechanical_nc_sample, generate_relief_tap_sample, parse_bytes, parse_file,
     ParsedProgram, StockSpec, ToolKind, ToolSpec, ToolpathStats,
@@ -18,6 +19,7 @@ use tauri::{Manager, State};
 
 struct AppState {
     session: Mutex<Option<LoadedSession>>,
+    cam_output: Mutex<Option<CamBuildOutput>>,
 }
 
 struct LoadedSession {
@@ -372,6 +374,12 @@ fn read_text_file(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {}", e))
 }
 
+#[tauri::command]
+fn read_binary_file(path: String) -> Result<Response, String> {
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read binary file: {}", e))?;
+    Ok(Response::new(bytes))
+}
+
 fn detect_os_is_chinese() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -437,16 +445,233 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct CamGenerateResultDto {
+    pub file_name: String,
+    pub file_ext: String,
+    pub stats: ToolpathStats,
+    pub generation_time_ms: f64,
+    pub preview_paths: Vec<CamPreviewPolyline>,
+    pub gcode_preview_lines: Vec<String>,
+}
+
+#[tauri::command]
+fn cam_generate_toolpath(
+    project: CamProject,
+    state: State<'_, AppState>,
+) -> Result<CamGenerateResultDto, String> {
+    let out = build_cam_project(&project)?;
+    let dto = CamGenerateResultDto {
+        file_name: out.file_name.clone(),
+        file_ext: out.file_ext.clone(),
+        stats: out.program.stats.clone(),
+        generation_time_ms: out.generation_time_ms,
+        preview_paths: out.preview_paths.clone(),
+        gcode_preview_lines: out.program.preview_lines.clone(),
+    };
+    let mut guard = state
+        .cam_output
+        .lock()
+        .map_err(|_| "状态锁繁忙".to_string())?;
+    *guard = Some(out);
+    Ok(dto)
+}
+
+#[tauri::command]
+fn cam_commit_to_preview(state: State<'_, AppState>) -> Result<ProgramPayloadDto, String> {
+    let cam_guard = state
+        .cam_output
+        .lock()
+        .map_err(|_| "状态锁繁忙".to_string())?;
+    let out = cam_guard
+        .as_ref()
+        .ok_or_else(|| "尚未生成刀路".to_string())?;
+    let dto = build_payload(&out.program, &out.file_ext);
+    let cloned_prog = out.program.clone();
+    let cloned_ext = out.file_ext.clone();
+    drop(cam_guard);
+
+    let mut sess_guard = state.session.lock().map_err(|_| "状态锁繁忙".to_string())?;
+    *sess_guard = Some(LoadedSession {
+        program: cloned_prog,
+        file_ext: cloned_ext,
+    });
+    Ok(dto)
+}
+
+#[tauri::command]
+fn cam_export_gcode(output_path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let cam_guard = state
+        .cam_output
+        .lock()
+        .map_err(|_| "状态锁繁忙".to_string())?;
+    let out = cam_guard
+        .as_ref()
+        .ok_or_else(|| "尚未生成刀路".to_string())?;
+    fs::write(&output_path, out.gcode.as_bytes())
+        .map_err(|e| format!("保存 G 代码失败: {}", e))?;
+    Ok(())
+}
+
+/// Convert a binary .dwg file to ASCII DXF text using an installed converter (`dwg2dxf`), if available.
+#[tauri::command]
+fn cam_convert_dwg_to_dxf(path: String) -> Result<String, String> {
+    let src = Path::new(&path);
+    if !src.exists() {
+        return Err(format!("文件不存在: {}", path));
+    }
+    let tmp_dxf = std::env::temp_dir().join(format!(
+        "shibanc_dwg_{}.dxf",
+        std::process::id()
+    ));
+    let status = std::process::Command::new("dwg2dxf")
+        .arg("-o")
+        .arg(&tmp_dxf)
+        .arg(src)
+        .status();
+    match status {
+        Ok(st) if st.success() && tmp_dxf.exists() => {
+            let text = fs::read_to_string(&tmp_dxf)
+                .map_err(|e| format!("读取转换后的 DXF 失败: {}", e))?;
+            let _ = fs::remove_file(&tmp_dxf);
+            Ok(text)
+        }
+        _ => Err(
+            "未检测到本地 dwg2dxf 转换器，请在 CAD 中将 DWG 另存为 DXF 后导入。".to_string(),
+        ),
+    }
+}
+
+#[cfg(all(target_os = "windows", feature = "win7"))]
+fn has_hardware_d3d11() -> bool {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    type HModule = *mut c_void;
+    type FarProc = *const c_void;
+    type D3D11CreateDeviceFn = unsafe extern "system" fn(
+        *mut c_void, // pAdapter
+        u32,         // DriverType (1 = D3D_DRIVER_TYPE_HARDWARE)
+        HModule,     // Software
+        u32,         // Flags
+        *const u32,  // pFeatureLevels
+        u32,         // FeatureLevels
+        u32,         // SDKVersion (7 = D3D11_SDK_VERSION)
+        *mut *mut c_void,
+        *mut u32,
+        *mut *mut c_void,
+    ) -> i32;
+
+    extern "system" {
+        fn LoadLibraryA(lp_lib_file_name: *const u8) -> HModule;
+        fn GetProcAddress(h_module: HModule, lp_proc_name: *const u8) -> FarProc;
+        fn FreeLibrary(h_lib_module: HModule) -> i32;
+    }
+
+    unsafe {
+        let hmod = LoadLibraryA(b"d3d11.dll\0".as_ptr());
+        if hmod.is_null() {
+            return false;
+        }
+        let proc = GetProcAddress(hmod, b"D3D11CreateDevice\0".as_ptr());
+        if proc.is_null() {
+            FreeLibrary(hmod);
+            return false;
+        }
+        let create_device: D3D11CreateDeviceFn = std::mem::transmute(proc);
+        let levels: [u32; 3] = [0xb000, 0xa100, 0xa000]; // 11_0, 10_1, 10_0
+        let mut device: *mut c_void = ptr::null_mut();
+        let mut actual_level: u32 = 0;
+        let hr = create_device(
+            ptr::null_mut(),
+            1, // D3D_DRIVER_TYPE_HARDWARE
+            ptr::null_mut(),
+            0,
+            levels.as_ptr(),
+            levels.len() as u32,
+            7, // D3D11_SDK_VERSION
+            &mut device,
+            &mut actual_level,
+            ptr::null_mut(),
+        );
+        let ok = hr >= 0 && !device.is_null() && actual_level >= 0xa000;
+        if !device.is_null() {
+            // IUnknown::Release is vtable slot 2
+            let vtable = *(device as *const *const *const c_void);
+            let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                std::mem::transmute(*vtable.add(2));
+            release(device);
+        }
+        FreeLibrary(hmod);
+        ok
+    }
+}
+
+#[cfg(all(target_os = "windows", feature = "win7"))]
+fn configure_win7_webview2_gpu() {
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some() {
+        return;
+    }
+    // On Windows 7 (especially D3D9-only GPUs, basic VGA drivers, or VMs),
+    // Chromium 109's ANGLE picks D3D9 (which has no WebGL2) or blocklists old drivers.
+    // Probe hardware D3D11 first; if unavailable, force ANGLE SwiftShader so WebGL2 always works.
+    let args = if has_hardware_d3d11() {
+        "--ignore-gpu-blocklist --use-gl=angle --use-angle=d3d11 --enable-unsafe-swiftshader"
+    } else {
+        "--ignore-gpu-blocklist --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader"
+    };
+    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(target_os = "windows", feature = "win7"))]
+    configure_win7_webview2_gpu();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            if detect_os_is_chinese() {
-                if let Some(win) = app.get_webview_window("main") {
+            if let Some(win) = app.get_webview_window("main") {
+                if detect_os_is_chinese() {
                     let _ = win.set_title("ShibaNC — 高清三轴 G 代码刀路与实体切削仿真");
                 }
+                // Position cleanly on primary monitor: auto-maximize on small/scaled screens,
+                // otherwise clamp & center strictly inside the primary display.
+                let monitor = win
+                    .primary_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| win.current_monitor().ok().flatten());
+                if let Some(mon) = monitor {
+                    let scale = mon.scale_factor().max(1.0);
+                    let mon_pos = mon.position();
+                    let mon_size = mon.size();
+                    let logical_w = mon_size.width as f64 / scale;
+                    let logical_h = mon_size.height as f64 / scale;
+
+                    if logical_w <= 1520.0 || logical_h <= 940.0 {
+                        let _ = win.set_position(tauri::Position::Physical(*mon_pos));
+                        let _ = win.maximize();
+                    } else {
+                        let target_w = (1440.0_f64).min((logical_w * 0.86).floor()).max(960.0);
+                        let target_h = (900.0_f64).min((logical_h * 0.86).floor()).max(640.0);
+                        let phys_w = (target_w * scale).round() as i32;
+                        let phys_h = (target_h * scale).round() as i32;
+                        let x = mon_pos.x + ((mon_size.width as i32 - phys_w) / 2).max(0);
+                        let y = mon_pos.y + ((mon_size.height as i32 - phys_h) / 2).max(0);
+                        let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+                            target_w, target_h,
+                        )));
+                        let _ = win.set_position(tauri::Position::Physical(
+                            tauri::PhysicalPosition::new(x, y),
+                        ));
+                    }
+                } else {
+                    let _ = win.center();
+                }
+                let _ = win.show();
+                let _ = win.set_focus();
             }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -458,6 +683,7 @@ pub fn run() {
         })
         .manage(AppState {
             session: Mutex::new(None),
+            cam_output: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_wgsl_shaders,
@@ -476,9 +702,14 @@ pub fn run() {
             toggle_file_associations,
             save_text_file,
             read_text_file,
+            read_binary_file,
             get_app_version,
             get_system_locale,
             open_external_url,
+            cam_generate_toolpath,
+            cam_commit_to_preview,
+            cam_export_gcode,
+            cam_convert_dwg_to_dxf,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ShibaNC application");

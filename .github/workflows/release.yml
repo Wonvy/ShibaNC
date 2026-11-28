@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release version tag (e.g. v0.1.1)"
+        description: "Release version tag (e.g. v0.2.0)"
         required: true
-        default: "v0.1.1"
+        default: "v0.2.0"
       prerelease:
         description: "Mark release as pre-release"
         required: false
@@ -71,6 +71,7 @@ jobs:
                 "",
                 `- **Windows 10 / 11 (x64)**: \`ShibaNC_${ver}_x64-setup.exe\` (NSIS) / \`.msi\``,
                 `- **Windows 7 SP1 Dedicated Edition (x64)**: \`ShibaNC_${ver}_x64-win7-setup.exe\` / \`ShibaNC_${ver}_x64-win7-portable.zip\``,
+                `- **Windows 7 SP1 Dedicated Edition (x86 / 32-bit)**: \`ShibaNC_${ver}_x86-win7-setup.exe\` / \`ShibaNC_${ver}_x86-win7-portable.zip\``,
                 `- **macOS (Apple Silicon & Intel)**: \`ShibaNC_${ver}_aarch64.dmg\` / \`ShibaNC_${ver}_x64.dmg\``,
                 `- **Linux (x64)**: \`.AppImage\` / \`.deb\``,
               ].join("\n");
@@ -230,9 +231,17 @@ jobs:
           args: ${{ matrix.args }}
 
   build-win7:
-    name: Build (windows-win7-x64)
+    name: Build (windows-win7-${{ matrix.arch }})
     needs: prepare-release
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -246,17 +255,20 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
+          key: win7-${{ matrix.arch }}
           workspaces: ". -> target/win7"
 
       - name: Install frontend dependencies
         working-directory: app
         run: npm ci
 
-      - name: Sync version & build dedicated Windows 7 installer
+      - name: Sync version & build dedicated Windows 7 (${{ matrix.arch }}) installer
         shell: pwsh
         env:
           VER: ${{ needs.prepare-release.outputs.version }}
@@ -271,18 +283,19 @@ jobs:
               fs.writeFileSync(p, JSON.stringify(obj, null, 2) + "\n", "utf8");
             }
           '
-          pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-win7.ps1
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-win7.ps1 -Arch ${{ matrix.arch }}
 
-      - name: Upload Windows 7 installer & portable ZIP to Release
+      - name: Upload Windows 7 (${{ matrix.arch }}) installer & portable ZIP to Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
           VER: ${{ needs.prepare-release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           gh release upload $env:TAG `
-            "target/win7/ShibaNC_${env:VER}_x64-win7-setup.exe" `
-            "target/win7/ShibaNC_${env:VER}_x64-win7-portable.zip" `
+            "target/win7/ShibaNC_${env:VER}_${env:ARCH}-win7-setup.exe" `
+            "target/win7/ShibaNC_${env:VER}_${env:ARCH}-win7-portable.zip" `
             --clobber
 
   publish-release:

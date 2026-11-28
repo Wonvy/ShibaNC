@@ -10,8 +10,12 @@ fn main() {
 
     if win7_enabled && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let arch_dir = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("x86") => "x86",
+            _ => "x64",
+        };
         let default_obj = manifest_dir
-            .join("../../target/yy-thunks/x64/YY_Thunks_for_Win7.obj");
+            .join(format!("../../target/yy-thunks/{arch_dir}/YY_Thunks_for_Win7.obj"));
         let obj_path = env::var("SHIBANC_YY_THUNKS_OBJ")
             .map(PathBuf::from)
             .unwrap_or(default_obj);
