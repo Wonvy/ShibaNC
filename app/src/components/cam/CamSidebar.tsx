@@ -40,6 +40,8 @@ interface CamSidebarProps {
   zDatumAnchor: "top" | "bottom";
   onChangeProjectName: (name: string) => void;
   onChangePostPreset: (preset: PostPreset) => void;
+  onSaveProject?: () => void;
+  onLoadProject?: (file: File) => void;
   onChangeStock: (stock: StockSpec) => void;
   onFitStockToVectors: () => void;
   onChangeXyOrigin: (mode: "center" | "corner") => void;
@@ -140,6 +142,8 @@ export const CamSidebar: React.FC<CamSidebarProps> = ({
   zDatumAnchor,
   onChangeProjectName,
   onChangePostPreset,
+  onSaveProject,
+  onLoadProject,
   onChangeStock,
   onFitStockToVectors,
   onChangeXyOrigin,
@@ -162,6 +166,7 @@ export const CamSidebar: React.FC<CamSidebarProps> = ({
   const { t } = useI18n();
   const [subTab, setSubTab] = useState<"setup" | "ops" | "layers">("setup");
   const [colorPickerLayerId, setColorPickerLayerId] = useState<string | null>(null);
+  const projFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const validChecked = checkedOpIds.filter((id) =>
     project.operations.some((o) => o.id === id)
@@ -402,6 +407,41 @@ export const CamSidebar: React.FC<CamSidebarProps> = ({
                 <option value="grbl_gcode">{t("cam.post.grblGcode")}</option>
               </select>
             </div>
+            {(onSaveProject || onLoadProject) && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 6 }}>
+                <input
+                  ref={projFileInputRef}
+                  type="file"
+                  accept=".shibanc,.json"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f && onLoadProject) onLoadProject(f);
+                    e.target.value = "";
+                  }}
+                />
+                {onSaveProject && (
+                  <button
+                    type="button"
+                    className="sh-btn ghost"
+                    style={{ height: 25, fontSize: 11, justifyContent: "center" }}
+                    onClick={onSaveProject}
+                  >
+                    {t("cam.project.save")}
+                  </button>
+                )}
+                {onLoadProject && (
+                  <button
+                    type="button"
+                    className="sh-btn ghost"
+                    style={{ height: 25, fontSize: 11, justifyContent: "center" }}
+                    onClick={() => projFileInputRef.current?.click()}
+                  >
+                    {t("cam.project.load")}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="section-divider" />

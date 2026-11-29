@@ -616,6 +616,91 @@ export const CamInspectorPanel: React.FC<CamInspectorPanelProps> = ({
           {inspectorTab === "tool" && (
           <div className="section-block">
             <div className="cam-section-title">{t("cam.inspector.toolAndCut")}</div>
+            <div className="cam-tool-presets-row" title={t("cam.preset.title")}>
+              {(
+                [
+                  {
+                    label: "3.175平底",
+                    kind: "flat_end_mill" as const,
+                    diameter: 3.175,
+                    tip: 0,
+                    angle: 0,
+                    feed: 1800,
+                    plunge: 450,
+                    rpm: 18000,
+                    stepdown: 2.0,
+                  },
+                  {
+                    label: "6mm直刀",
+                    kind: "flat_end_mill" as const,
+                    diameter: 6.0,
+                    tip: 0,
+                    angle: 0,
+                    feed: 2600,
+                    plunge: 600,
+                    rpm: 16000,
+                    stepdown: 3.5,
+                  },
+                  {
+                    label: "90°V刀",
+                    kind: "v_bit" as const,
+                    diameter: 6.0,
+                    tip: 0,
+                    angle: 45,
+                    feed: 1400,
+                    plunge: 350,
+                    rpm: 18000,
+                    stepdown: 1.5,
+                  },
+                  {
+                    label: "R0.5锥球",
+                    kind: "tapered_ball_nose" as const,
+                    diameter: 3.175,
+                    tip: 0.5,
+                    angle: 3.5,
+                    feed: 2200,
+                    plunge: 500,
+                    rpm: 20000,
+                    stepdown: 3.0,
+                  },
+                  {
+                    label: "3mm钻头",
+                    kind: "flat_end_mill" as const,
+                    diameter: 3.0,
+                    tip: 0,
+                    angle: 0,
+                    feed: 800,
+                    plunge: 300,
+                    rpm: 12000,
+                    stepdown: 3.0,
+                  },
+                ]
+              ).map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="cam-tool-preset-chip"
+                  onClick={() =>
+                    onUpdateOp(selectedOp.id, (op) => ({
+                      ...op,
+                      tool: {
+                        ...op.tool,
+                        kind: preset.kind,
+                        diameter: preset.diameter,
+                        tip_radius: preset.tip,
+                        half_angle_deg: preset.angle,
+                      },
+                      feed_rate: preset.feed,
+                      plunge_rate: preset.plunge,
+                      spindle_rpm: preset.rpm,
+                      stepdown: preset.stepdown,
+                    }))
+                  }
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
             <div className="inline-form-row">
               <span className="inline-row-label">{t("params.cutter")}</span>
               <div className="inline-row-control">

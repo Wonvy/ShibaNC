@@ -69,22 +69,86 @@ function orientLoop(
   return isCcw === wantCcw ? pts : [...pts].reverse();
 }
 
-function zPassesForOp(topZ: number, op: CamOperation): number[] {
+interface ResolvedPass {
+  z: number;
+  radialOffset: number;
+}
+
+function resolvedPassesForOp(topZ: number, op: CamOperation): ResolvedPass[] {
   const startD = Math.max(op.start_depth ?? 0, 0);
   if (op.use_custom_passes && op.custom_passes && op.custom_passes.length > 0) {
     let acc = startD;
     return op.custom_passes.map((p) => {
       acc += Math.max(p.depth, 0.05);
-      return topZ - acc;
+      return { z: topZ - acc, radialOffset: p.radial_offset ?? 0 };
     });
   }
   const cutDepth = Math.max(op.cut_depth, 0.05);
   const stepdown = Math.min(Math.max(op.stepdown, 0.05), cutDepth);
   const n = Math.max(1, Math.ceil(cutDepth / stepdown));
-  const out: number[] = [];
+  const out: ResolvedPass[] = [];
   for (let i = 1; i <= n; i++) {
-    out.push(topZ - startD - Math.min(i * stepdown, cutDepth));
+    out.push({ z: topZ - startD - Math.min(i * stepdown, cutDepth), radialOffset: 0 });
   }
+  return out;
+}
+
+function zPassesForOp(topZ: number, op: CamOperation): number[] {
+  return resolvedPassesForOp(topZ, op).map((p) => p.z);
+}
+
+/** True miter-clamped 2D polygon offset for closed polylines (positive = expand, negative = shrink). */
+function offsetClosedLoop(pts: [number, number][], delta: number): [number, number][] {
+  if (Math.abs(delta) < 1e-4 || pts.length < 4) return pts;
+  const last = pts.length - 1;
+  const isClosed = Math.hypot(pts[0][0] - pts[last][0], pts[0][1] - pts[last][1]) < 0.05;
+  if (!isClosed) return pts;
+  const core = pts.slice(0, last);
+  const n = core.length;
+  if (n < 3) return pts;
+
+  let area2 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = core[i];
+    const b = core[(i + 1) % n];
+    area2 += a[0] * b[1] - b[0] * a[1];
+  }
+  const orientSign = area2 >= 0 ? 1 : -1;
+  const miterLimit = Math.abs(delta) * 2.2;
+  const out: [number, number][] = [];
+
+  for (let i = 0; i < n; i++) {
+    const prev = core[(i + n - 1) % n];
+    const curr = core[i];
+    const next = core[(i + 1) % n];
+    const e1x = curr[0] - prev[0];
+    const e1y = curr[1] - prev[1];
+    const l1 = Math.hypot(e1x, e1y);
+    const e2x = next[0] - curr[0];
+    const e2y = next[1] - curr[1];
+    const l2 = Math.hypot(e2x, e2y);
+    if (l1 < 1e-5 || l2 < 1e-5) {
+      out.push(curr);
+      continue;
+    }
+    const n1x = (e1y / l1) * orientSign;
+    const n1y = (-e1x / l1) * orientSign;
+    const n2x = (e2y / l2) * orientSign;
+    const n2y = (-e2x / l2) * orientSign;
+    const bx = n1x + n2x;
+    const by = n1y + n2y;
+    const blen = Math.hypot(bx, by);
+    if (blen < 1e-4) {
+      out.push([curr[0] + n1x * delta, curr[1] + n1y * delta]);
+    } else {
+      const ux = bx / blen;
+      const uy = by / blen;
+      const cosHalf = Math.max(ux * n1x + uy * n1y, 0.25);
+      const dist = Math.max(-miterLimit, Math.min(miterLimit, delta / cosHalf));
+      out.push([curr[0] + ux * dist, curr[1] + uy * dist]);
+    }
+  }
+  if (out.length > 0) out.push(out[0]);
   return out;
 }
 
@@ -197,11 +261,16 @@ function emitOp(
         ),
       ];
     } else if (op.shape.kind === "polylines") {
-      loops = op.shape.paths.filter((p) => p.length >= 2);
+      loops = op.shape.paths
+        .filter((p) => p.length >= 2)
+        .map((p) => (Math.abs(offset) > 1e-4 ? offsetClosedLoop(p, offset) : p));
     }
+    const sideSign =
+      op.profile_side === "outside" ? 1 : op.profile_side === "inside" ? -1 : 1;
+    const passes = resolvedPassesForOp(topZ, op);
     for (const rawLoop of loops) {
       if (rawLoop.length < 2) continue;
-      let loop = orientLoop(rawLoop, op.cut_direction ?? "cw");
+      let baseLoop = orientLoop(rawLoop, op.cut_direction ?? "cw");
       const isClosed =
         rawLoop.length >= 3 &&
         Math.hypot(
@@ -209,7 +278,7 @@ function emitOp(
           rawLoop[0][1] - rawLoop[rawLoop.length - 1][1]
         ) < 1e-2;
       if (isClosed) {
-        const core = loop.slice(0, -1);
+        const core = baseLoop.slice(0, -1);
         let minX = Infinity,
           maxX = -Infinity,
           minY = Infinity,
@@ -252,14 +321,17 @@ function emitOp(
           }
         }
         if (bestIdx > 0) {
-          loop = [...core.slice(bestIdx), ...core.slice(0, bestIdx)];
-          loop.push(loop[0]);
+          baseLoop = [...core.slice(bestIdx), ...core.slice(0, bestIdx)];
+          baseLoop.push(baseLoop[0]);
         }
       }
-      previewPaths.push({ op_id: op.id, is_rapid: false, points: loop });
-      lines.push(`G0 X${loop[0][0].toFixed(3)} Y${loop[0][1].toFixed(3)} Z${safeZ.toFixed(3)}`);
+      previewPaths.push({ op_id: op.id, is_rapid: false, points: baseLoop });
+      lines.push(`G0 X${baseLoop[0][0].toFixed(3)} Y${baseLoop[0][1].toFixed(3)} Z${safeZ.toFixed(3)}`);
       let prevZ = topZ - Math.max(op.start_depth ?? 0, 0);
-      for (const z of zPassesForOp(topZ, op)) {
+      for (const pass of passes) {
+        const z = pass.z;
+        const extra = Math.abs(pass.radialOffset) > 1e-4 ? pass.radialOffset * sideSign : 0;
+        const loop = Math.abs(extra) > 1e-4 ? offsetClosedLoop(baseLoop, extra) : baseLoop;
         if (op.entry_mode === "ramp" && loop.length >= 2) {
           const mx = (loop[0][0] + loop[1][0]) * 0.5;
           const my = (loop[0][1] + loop[1][1]) * 0.5;

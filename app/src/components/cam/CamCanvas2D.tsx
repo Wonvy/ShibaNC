@@ -12,6 +12,7 @@ import {
   AlignVerticalSpaceAround,
   CheckCircle2,
   Copy,
+  CopyMinus,
   Crosshair,
   FlipHorizontal2,
   FlipVertical2,
@@ -19,6 +20,7 @@ import {
   Hand,
   Layers,
   LayoutGrid,
+  Link2,
   Maximize2,
   MousePointer2,
   Move,
@@ -27,6 +29,7 @@ import {
   Trash2,
   Undo2,
   Ungroup,
+  Unlink2,
   Waypoints,
   X,
   ZoomIn,
@@ -97,6 +100,11 @@ interface CamCanvas2DProps {
   onDistributeSelectedLayer?: (axis: "x" | "y") => void;
   onArraySelectedLayer?: (cols: number, rows: number, gapX: number, gapY: number) => void;
   onAutoCloseOpenPaths?: () => void;
+  onRemoveDuplicates?: () => void;
+  onSetSelectedBounds?: (
+    keys: string[],
+    target: { x?: number; y?: number; w?: number; h?: number }
+  ) => void;
   onUndo?: () => void;
 }
 
@@ -133,6 +141,8 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
   onDistributeSelectedLayer,
   onArraySelectedLayer,
   onAutoCloseOpenPaths,
+  onRemoveDuplicates,
+  onSetSelectedBounds,
   onUndo,
 }) => {
   const { t } = useI18n();
@@ -173,6 +183,47 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
   const [arrayRows, setArrayRows] = useState<number>(2);
   const [arrayGapX, setArrayGapX] = useState<number>(10);
   const [arrayGapY, setArrayGapY] = useState<number>(10);
+  const [lockAspect, setLockAspect] = useState<boolean>(true);
+  const [boundsDraft, setBoundsDraft] = useState<{
+    x: string;
+    y: string;
+    w: string;
+    h: string;
+  }>({ x: "0", y: "0", w: "0", h: "0" });
+
+  const selectedBounds = useMemo(() => {
+    if (selectedPathKeys.length === 0) return null;
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity;
+    for (const k of selectedPathKeys) {
+      const [lid, idxStr] = k.split("::");
+      const idx = parseInt(idxStr, 10);
+      const layer = project.layers.find((l) => l.id === lid);
+      const pts = layer?.paths[idx];
+      if (!pts) continue;
+      for (const [px, py] of pts) {
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { x: minX, y: minY, w: Math.max(maxX - minX, 0), h: Math.max(maxY - minY, 0) };
+  }, [project.layers, selectedPathKeys]);
+
+  useEffect(() => {
+    if (selectedBounds) {
+      setBoundsDraft({
+        x: selectedBounds.x.toFixed(2),
+        y: selectedBounds.y.toFixed(2),
+        w: selectedBounds.w.toFixed(2),
+        h: selectedBounds.h.toFixed(2),
+      });
+    }
+  }, [selectedBounds]);
 
   const selectedKeySet = useMemo(() => new Set(selectedPathKeys), [selectedPathKeys]);
 
@@ -575,7 +626,6 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
           }
           if (i > 0) ctx.lineTo(toSx(px), toSy(py));
         }
-        if (layer.closed) ctx.closePath();
 
         if (isPathSel) {
           // Crisp CAD selection halo + bright cyan stroke
@@ -1223,100 +1273,198 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
       );
     }
 
-    // AutoCAD-style Quick Measure (Live raycast gaps between two lines, parallel perp distance, corner angles & arc radius/radians)
-    if (toolMode === "measure" && quickMeasure && (!measureStart || measureLocked)) {
-      const drawArrowDim = (
-        ax: number,
-        ay: number,
-        bx: number,
-        by: number,
-        label: string,
-        color: string
-      ) => {
-        const lenPx = Math.hypot(bx - ax, by - ay);
-        if (lenPx < 10) return;
-        ctx.save();
-        ctx.strokeStyle = color;
-        ctx.fillStyle = color;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
+    const fmtDim = (v: number) => String(Number(v.toFixed(2)));
+    const cadOrange = "#f59e0b";
+    const cadGray = darkMode ? "#a1a1aa" : "#71717a";
+    const cadGrayText = darkMode ? "#d4d4d8" : "#52525b";
+
+    // Authentic AutoCAD bare dimension text (clean halo, no box)
+    const drawDimText = (px: number, py: number, text: string, color = cadOrange) => {
+      ctx.save();
+      ctx.font = "500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = darkMode ? "rgba(9, 9, 11, 0.92)" : "rgba(244, 244, 246, 0.95)";
+      ctx.strokeText(text, px, py);
+      ctx.fillStyle = color;
+      ctx.fillText(text, px, py);
+      ctx.restore();
+    };
+
+    // Authentic AutoCAD orange interior span line: NO arrows, NO ticks;
+    // number sits centered in the LONGER half away from the crosshair cursor with clean line break!
+    const drawCadRaySpan = (
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+      label: string,
+      color = cadOrange
+    ) => {
+      const lenPx = Math.hypot(bx - ax, by - ay);
+      if (lenPx < 8) return;
+      ctx.save();
+      ctx.font = "500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const ux = (bx - ax) / lenPx;
+      const uy = (by - ay) / lenPx;
+      const isMostlyVert = Math.abs(by - ay) > Math.abs(bx - ax);
+
+      // Project cursor onto span [0..lenPx] and place label in the LONGER half so crosshair never covers it!
+      let labelT = lenPx * 0.5;
+      if (cursorWorld) {
+        const curSx = toSx(cursorWorld[0]);
+        const curSy = toSy(cursorWorld[1]);
+        const proj = Math.max(0, Math.min(lenPx, (curSx - ax) * ux + (curSy - ay) * uy));
+        const leftLen = proj;
+        const rightLen = lenPx - proj;
+        if (Math.min(leftLen, rightLen) > 12 || Math.max(leftLen, rightLen) > 28) {
+          labelT = rightLen >= leftLen ? proj + rightLen * 0.5 : leftLen * 0.5;
+        }
+      }
+
+      const lx = ax + ux * labelT;
+      const ly = ay + uy * labelT;
+      const halfGap = isMostlyVert ? 10 : tw * 0.5 + 8;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.05;
+      const segAEnd = labelT - halfGap;
+      const segBStart = labelT + halfGap;
+
+      ctx.beginPath();
+      if (segAEnd > 2 && segBStart < lenPx - 2) {
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax + ux * segAEnd, ay + uy * segAEnd);
+        ctx.moveTo(ax + ux * segBStart, ay + uy * segBStart);
+        ctx.lineTo(bx, by);
+      } else {
         ctx.moveTo(ax, ay);
         ctx.lineTo(bx, by);
-        ctx.stroke();
+      }
+      ctx.stroke();
 
-        const ang = Math.atan2(by - ay, bx - ax);
-        const drawTip = (px: number, py: number, dir: number) => {
-          ctx.save();
-          ctx.translate(px, py);
-          ctx.rotate(dir);
-          ctx.beginPath();
-          ctx.moveTo(0, 0);
-          ctx.lineTo(-7, -3);
-          ctx.lineTo(-7, 3);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        };
-        drawTip(bx, by, ang);
-        drawTip(ax, ay, ang + Math.PI);
+      drawDimText(lx, ly, label, color);
+      ctx.restore();
+    };
 
-        drawPill(
-          (ax + bx) * 0.5,
-          (ay + by) * 0.5,
-          label,
-          darkMode ? "rgba(24, 24, 27, 0.93)" : "rgba(255, 255, 255, 0.95)",
-          color,
-          color
+    // Authentic AutoCAD exterior gray dotted edge callout (dotted extension lines + tiny corner dots + centered gray number)
+    const drawCadDottedEdgeDim = (
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+      outX: number,
+      outY: number,
+      label: string
+    ) => {
+      const lenPx = Math.hypot(bx - ax, by - ay);
+      if (lenPx < 22) return;
+      // Screen-space outward direction (Y inverted!)
+      const ox = outX;
+      const oy = -outY;
+      const ext = 24;
+      const p1x = ax + ox * ext;
+      const p1y = ay + oy * ext;
+      const p2x = bx + ox * ext;
+      const p2y = by + oy * ext;
+
+      ctx.save();
+      ctx.font = "500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const ux = (p2x - p1x) / lenPx;
+      const uy = (p2y - p1y) / lenPx;
+      const mx = (p1x + p2x) * 0.5;
+      const my = (p1y + p2y) * 0.5;
+      const isMostlyVert = Math.abs(p2y - p1y) > Math.abs(p2x - p1x);
+      const halfGap = isMostlyVert ? 10 : tw * 0.5 + 8;
+
+      ctx.strokeStyle = cadGray;
+      ctx.lineWidth = 0.95;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      // Two dotted extension legs
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(p1x, p1y);
+      ctx.moveTo(bx, by);
+      ctx.lineTo(p2x, p2y);
+      // Dotted dimension line broken cleanly around centered number
+      if (lenPx > halfGap * 2 + 10) {
+        ctx.moveTo(p1x, p1y);
+        ctx.lineTo(mx - ux * halfGap, my - uy * halfGap);
+        ctx.moveTo(mx + ux * halfGap, my + uy * halfGap);
+        ctx.lineTo(p2x, p2y);
+      } else {
+        ctx.moveTo(p1x, p1y);
+        ctx.lineTo(p2x, p2y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Tiny CAD dots at both ends of the dotted dimension line
+      ctx.fillStyle = cadGray;
+      for (const [dx, dy] of [
+        [p1x, p1y],
+        [p2x, p2y],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(dx, dy, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      drawDimText(mx, my, label, cadGrayText);
+      ctx.restore();
+    };
+
+    // 1:1 AutoCAD Quick Measure (Orange interior rays + Gray dotted exterior edge lengths + Orange 90° corner squares)
+    if (toolMode === "measure" && quickMeasure && (!measureStart || measureLocked)) {
+      // Exterior gray dotted edge callouts (e.g. 447.5, 137)
+      for (const edge of quickMeasure.hitEdges) {
+        drawCadDottedEdgeDim(
+          toSx(edge.a[0]),
+          toSy(edge.a[1]),
+          toSx(edge.b[0]),
+          toSy(edge.b[1]),
+          edge.outDir[0],
+          edge.outDir[1],
+          fmtDim(edge.len)
         );
-        ctx.restore();
-      };
+      }
 
+      // Interior orange crossing rays (e.g. 446.5, 498)
       if (quickMeasure.hSpan) {
         const { x1, x2, y, dist } = quickMeasure.hSpan;
-        drawArrowDim(
-          toSx(x1),
-          toSy(y),
-          toSx(x2),
-          toSy(y),
-          `${dist.toFixed(2)} mm`,
-          "#f59e0b"
-        );
+        drawCadRaySpan(toSx(x1), toSy(y), toSx(x2), toSy(y), fmtDim(dist), cadOrange);
       }
       if (quickMeasure.vSpan) {
         const { y1, y2, x, dist } = quickMeasure.vSpan;
-        drawArrowDim(
-          toSx(x),
-          toSy(y1),
-          toSx(x),
-          toSy(y2),
-          `${dist.toFixed(2)} mm`,
-          "#f59e0b"
-        );
+        drawCadRaySpan(toSx(x), toSy(y1), toSx(x), toSy(y2), fmtDim(dist), cadOrange);
       }
       if (quickMeasure.perpSpan) {
         const { p1, p2, dist } = quickMeasure.perpSpan;
-        drawArrowDim(
+        drawCadRaySpan(
           toSx(p1[0]),
           toSy(p1[1]),
           toSx(p2[0]),
           toSy(p2[1]),
-          `⊥ ${dist.toFixed(2)} mm`,
-          "#38bdf8"
+          fmtDim(dist),
+          cadOrange
         );
       }
 
-      // Corner angles (90° square symbol or angle arc + degrees/radians)
+      // Corner angles (crisp orange 90° square symbol or angle arc + number)
       for (const c of quickMeasure.cornerAngles) {
         const vx = toSx(c.vertex[0]);
         const vy = toSy(c.vertex[1]);
-        // Screen-space angles (Y inverted!)
         const sa1 = -c.a1;
         const sa2 = -c.a2;
         ctx.save();
-        ctx.strokeStyle = "#f59e0b";
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = cadOrange;
+        ctx.lineWidth = 1.05;
         if (c.isRightAngle) {
-          const sz = 9;
+          const sz = 14;
           const u1x = Math.cos(sa1) * sz;
           const u1y = Math.sin(sa1) * sz;
           const u2x = Math.cos(sa2) * sz;
@@ -1334,18 +1482,17 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
           ctx.arc(vx, vy, 14, sa1, sa1 + diff, diff < 0);
           ctx.stroke();
           const midA = sa1 + diff * 0.5;
-          drawPill(
-            vx + Math.cos(midA) * 32,
-            vy + Math.sin(midA) * 32,
-            `${c.deg.toFixed(1)}° (${c.rad.toFixed(2)} rad)`,
-            darkMode ? "rgba(24, 24, 27, 0.9)" : "rgba(255, 255, 255, 0.94)",
-            "#f59e0b"
+          drawDimText(
+            vx + Math.cos(midA) * 28,
+            vy + Math.sin(midA) * 28,
+            `${fmtDim(c.deg)}°`,
+            cadOrange
           );
         }
         ctx.restore();
       }
 
-      // Arc / Circle Curvature Measurement (Radius R, Diameter Ø, Degrees & Radians, Arc Length)
+      // Arc / Circle Curvature Measurement
       if (quickMeasure.arcInfo) {
         const arc = quickMeasure.arcInfo;
         const cx = toSx(arc.center[0]);
@@ -1353,158 +1500,33 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
         const px = toSx(arc.samplePt[0]);
         const py = toSy(arc.samplePt[1]);
         ctx.save();
-        // Center crosshair
-        ctx.strokeStyle = "#38bdf8";
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = cadOrange;
+        ctx.lineWidth = 1.0;
         ctx.beginPath();
-        ctx.moveTo(cx - 6, cy);
-        ctx.lineTo(cx + 6, cy);
-        ctx.moveTo(cx, cy - 6);
-        ctx.lineTo(cx, cy + 6);
+        ctx.moveTo(cx - 4.5, cy);
+        ctx.lineTo(cx + 4.5, cy);
+        ctx.moveTo(cx, cy - 4.5);
+        ctx.lineTo(cx, cy + 4.5);
         ctx.stroke();
-        // Dashed radius vector
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(px, py);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        // Arc highlight
-        const rPx = arc.radius * scale;
-        ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
-        if (arc.isFullCircle) ctx.stroke();
-
         const arcLabel = arc.isFullCircle
-          ? `R ${arc.radius.toFixed(2)} · Ø ${(arc.radius * 2).toFixed(2)} mm`
-          : `R ${arc.radius.toFixed(2)} · ${arc.sweepDeg.toFixed(1)}° (${arc.sweepRad.toFixed(3)} rad) · ${t("cam.measure.arcLen")} ${arc.arcLen.toFixed(2)}`;
-        drawPill(
-          (cx + px) * 0.5,
-          (cy + py) * 0.5 - 14,
-          arcLabel,
-          darkMode ? "rgba(24, 24, 27, 0.94)" : "rgba(255, 255, 255, 0.96)",
-          "#38bdf8",
-          "rgba(56, 189, 248, 0.75)"
-        );
+          ? `Ø${fmtDim(arc.radius * 2)}`
+          : `R${fmtDim(arc.radius)} ${fmtDim(arc.sweepDeg)}°`;
+        drawCadRaySpan(cx, cy, px, py, arcLabel, cadOrange);
         ctx.restore();
       }
     }
 
-    // CAD Quick Hover Measure (segment length & contour bbox when not already showing arc)
-    if (
-      toolMode === "measure" &&
-      hoverMeasure &&
-      !quickMeasure?.arcInfo &&
-      (!measureStart || measureLocked)
-    ) {
-      const ax = toSx(hoverMeasure.segA[0]);
-      const ay = toSy(hoverMeasure.segA[1]);
-      const bx = toSx(hoverMeasure.segB[0]);
-      const by = toSy(hoverMeasure.segB[1]);
-      ctx.save();
-      ctx.strokeStyle = "#f59e0b";
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
-      ctx.restore();
-
-      const summary = hoverMeasure.isCircle
-        ? `Ø ${hoverMeasure.diameter.toFixed(2)} mm · ${t("cam.measure.perim")} ${hoverMeasure.perimeter.toFixed(1)}`
-        : `${t("cam.measure.seg")} ${hoverMeasure.segLen.toFixed(2)} · ${hoverMeasure.width.toFixed(1)}×${hoverMeasure.height.toFixed(1)} mm`;
-      drawPill(
-        (ax + bx) * 0.5,
-        (ay + by) * 0.5 - 16,
-        summary,
-        darkMode ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.94)",
-        "#f59e0b",
-        "rgba(245, 158, 11, 0.6)"
-      );
-    }
-
-    // CAD Two-Point Distance Measure (DIST) with ΔX / ΔY right-angle legs & angle
+    // CAD Two-Point Distance Measure (DIST — clean CAD dotted line + centered number)
     if (measureStart && measureEnd) {
       const x1 = toSx(measureStart[0]);
       const y1 = toSy(measureStart[1]);
       const x2 = toSx(measureEnd[0]);
       const y2 = toSy(measureEnd[1]);
-      const dxW = measureEnd[0] - measureStart[0];
-      const dyW = measureEnd[1] - measureStart[1];
-      const distW = Math.hypot(dxW, dyW);
-      const angDeg = ((Math.atan2(dyW, dxW) * 180) / Math.PI + 360) % 360;
-
-      ctx.save();
-      // Dashed ΔX (horizontal) & ΔY (vertical) projection legs
-      if (Math.abs(x2 - x1) > 8 && Math.abs(y2 - y1) > 8) {
-        ctx.lineWidth = 1.1;
-        ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = "rgba(239, 68, 68, 0.7)";
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y1);
-        ctx.stroke();
-
-        ctx.strokeStyle = "rgba(34, 197, 94, 0.7)";
-        ctx.beginPath();
-        ctx.moveTo(x2, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        drawPill(
-          (x1 + x2) * 0.5,
-          y1 + (y2 > y1 ? -11 : 12),
-          `ΔX ${Math.abs(dxW).toFixed(2)}`,
-          darkMode ? "rgba(24, 24, 27, 0.86)" : "rgba(255, 255, 255, 0.92)",
-          "#ef4444"
-        );
-        drawPill(
-          x2 + (x2 >= x1 ? 34 : -34),
-          (y1 + y2) * 0.5,
-          `ΔY ${Math.abs(dyW).toFixed(2)}`,
-          darkMode ? "rgba(24, 24, 27, 0.86)" : "rgba(255, 255, 255, 0.92)",
-          "#22c55e"
-        );
-      }
-
-      // Main measurement line
-      ctx.strokeStyle = "#f59e0b";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-
-      // End dots
-      for (const [px, py] of [
-        [x1, y1],
-        [x2, y2],
-      ]) {
-        ctx.fillStyle = "#f59e0b";
-        ctx.strokeStyle = darkMode ? "#09090b" : "#ffffff";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(px, py, 4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-
-      // Main distance + angle (deg & rad) label at midpoint
-      if (Math.hypot(x2 - x1, y2 - y1) > 4) {
-        const angRad = (angDeg * Math.PI) / 180;
-        drawPill(
-          (x1 + x2) * 0.5,
-          (y1 + y2) * 0.5 - 15,
-          `L ${distW.toFixed(2)} mm · ∠ ${angDeg.toFixed(1)}° (${angRad.toFixed(3)} rad)`,
-          darkMode ? "rgba(24, 24, 27, 0.94)" : "rgba(255, 255, 255, 0.96)",
-          "#f59e0b",
-          "rgba(245, 158, 11, 0.75)"
-        );
-      }
-      ctx.restore();
+      const distW = Math.hypot(
+        measureEnd[0] - measureStart[0],
+        measureEnd[1] - measureStart[1]
+      );
+      drawCadRaySpan(x1, y1, x2, y2, fmtDim(distW), cadOrange);
     }
 
     // CAD Object Snap (OSNAP) Marker
@@ -2792,6 +2814,17 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
             )}
           </button>
 
+          {/* One-Click Remove Duplicate Overlapping Lines (Overkill) */}
+          <button
+            type="button"
+            className="cam-rail-btn"
+            data-tip={t("cam.overkill.tip")}
+            aria-label={t("cam.overkill.tip")}
+            onClick={() => onRemoveDuplicates?.()}
+          >
+            <CopyMinus size={14} />
+          </button>
+
           {/* Undo last 2D edit */}
           <button
             type="button"
@@ -2806,6 +2839,125 @@ export const CamCanvas2D: React.FC<CamCanvas2DProps> = ({
           </>
         )}
       </div>
+
+      {/* Top-Center Precision Bounds Bar (X / Y / W / H + Aspect Lock) when contours are selected */}
+      {selectedBounds && toolMode !== "measure" && onSetSelectedBounds && (
+        <div
+          className="cam-bounds-bar"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <label className="cam-bounds-field">
+            <span>X</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              className="cam-bounds-input"
+              value={boundsDraft.x}
+              onChange={(e) => setBoundsDraft((b) => ({ ...b, x: e.target.value }))}
+              onBlur={() => {
+                const v = parseFloat(boundsDraft.x);
+                if (Number.isFinite(v) && Math.abs(v - selectedBounds.x) > 0.005) {
+                  onSetSelectedBounds(selectedPathKeys, { x: v });
+                } else {
+                  setBoundsDraft((b) => ({ ...b, x: selectedBounds.x.toFixed(2) }));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </label>
+          <label className="cam-bounds-field">
+            <span>Y</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              className="cam-bounds-input"
+              value={boundsDraft.y}
+              onChange={(e) => setBoundsDraft((b) => ({ ...b, y: e.target.value }))}
+              onBlur={() => {
+                const v = parseFloat(boundsDraft.y);
+                if (Number.isFinite(v) && Math.abs(v - selectedBounds.y) > 0.005) {
+                  onSetSelectedBounds(selectedPathKeys, { y: v });
+                } else {
+                  setBoundsDraft((b) => ({ ...b, y: selectedBounds.y.toFixed(2) }));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </label>
+          <label className="cam-bounds-field">
+            <span>W</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              className="cam-bounds-input"
+              value={boundsDraft.w}
+              onChange={(e) => setBoundsDraft((b) => ({ ...b, w: e.target.value }))}
+              onBlur={() => {
+                const v = parseFloat(boundsDraft.w);
+                if (Number.isFinite(v) && v > 0.05 && Math.abs(v - selectedBounds.w) > 0.005) {
+                  if (lockAspect && selectedBounds.w > 0.05 && selectedBounds.h > 0.05) {
+                    const ratio = v / selectedBounds.w;
+                    onSetSelectedBounds(selectedPathKeys, {
+                      w: v,
+                      h: Number((selectedBounds.h * ratio).toFixed(3)),
+                    });
+                  } else {
+                    onSetSelectedBounds(selectedPathKeys, { w: v });
+                  }
+                } else {
+                  setBoundsDraft((b) => ({ ...b, w: selectedBounds.w.toFixed(2) }));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            className={`sh-btn ghost icon-only ${lockAspect ? "active" : ""}`}
+            style={{ width: 20, height: 20, color: lockAspect ? "#0ea5e9" : undefined }}
+            title={t("cam.bounds.lockAspect")}
+            onClick={() => setLockAspect((v) => !v)}
+          >
+            {lockAspect ? <Link2 size={11} /> : <Unlink2 size={11} />}
+          </button>
+          <label className="cam-bounds-field">
+            <span>H</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              className="cam-bounds-input"
+              value={boundsDraft.h}
+              onChange={(e) => setBoundsDraft((b) => ({ ...b, h: e.target.value }))}
+              onBlur={() => {
+                const v = parseFloat(boundsDraft.h);
+                if (Number.isFinite(v) && v > 0.05 && Math.abs(v - selectedBounds.h) > 0.005) {
+                  if (lockAspect && selectedBounds.w > 0.05 && selectedBounds.h > 0.05) {
+                    const ratio = v / selectedBounds.h;
+                    onSetSelectedBounds(selectedPathKeys, {
+                      w: Number((selectedBounds.w * ratio).toFixed(3)),
+                      h: v,
+                    });
+                  } else {
+                    onSetSelectedBounds(selectedPathKeys, { h: v });
+                  }
+                } else {
+                  setBoundsDraft((b) => ({ ...b, h: selectedBounds.h.toFixed(2) }));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </label>
+          <span>mm</span>
+        </div>
+      )}
 
       {/* Top-Right CAD Quick Measure Readout Pill */}
       {toolMode === "measure" && (

@@ -69,7 +69,12 @@ pub fn generate_operation(op: &CamOperation, stock: &StockSpec) -> OpToolpath {
     }
 }
 
-fn z_passes_for_op(top_z: f32, op: &CamOperation) -> Vec<f32> {
+struct ResolvedPass {
+    z: f32,
+    radial_offset: f32,
+}
+
+fn resolved_passes_for_op(top_z: f32, op: &CamOperation) -> Vec<ResolvedPass> {
     let start_d = op.start_depth.max(0.0);
     if op.use_custom_passes && !op.custom_passes.is_empty() {
         let mut acc = start_d;
@@ -77,7 +82,10 @@ fn z_passes_for_op(top_z: f32, op: &CamOperation) -> Vec<f32> {
         for p in &op.custom_passes {
             let dz = p.depth.max(0.05);
             acc += dz;
-            out.push(top_z - acc);
+            out.push(ResolvedPass {
+                z: top_z - acc,
+                radial_offset: p.radial_offset,
+            });
         }
         return out;
     }
@@ -87,9 +95,86 @@ fn z_passes_for_op(top_z: f32, op: &CamOperation) -> Vec<f32> {
     (1..=n)
         .map(|i| {
             let d = (i as f32 * stepdown).min(cut_depth);
-            top_z - start_d - d
+            ResolvedPass {
+                z: top_z - start_d - d,
+                radial_offset: 0.0,
+            }
         })
         .collect()
+}
+
+fn z_passes_for_op(top_z: f32, op: &CamOperation) -> Vec<f32> {
+    resolved_passes_for_op(top_z, op)
+        .into_iter()
+        .map(|p| p.z)
+        .collect()
+}
+
+/// True miter-clamped 2D polygon offset for closed polylines.
+/// Positive `delta` expands outward; negative `delta` shrinks inward.
+fn offset_closed_loop(pts: &[[f32; 2]], delta: f32) -> Vec<[f32; 2]> {
+    if delta.abs() < 1e-4 || pts.len() < 4 {
+        return pts.to_vec();
+    }
+    let last = pts.len() - 1;
+    let is_closed = ((pts[0][0] - pts[last][0]).hypot(pts[0][1] - pts[last][1])) < 0.05;
+    if !is_closed {
+        return pts.to_vec();
+    }
+    let core = &pts[..last];
+    let n = core.len();
+    if n < 3 {
+        return pts.to_vec();
+    }
+    // Signed area (>0 = CCW, outward normal is right-hand (dy, -dx))
+    let mut area2 = 0.0f32;
+    for i in 0..n {
+        let a = core[i];
+        let b = core[(i + 1) % n];
+        area2 += a[0] * b[1] - b[0] * a[1];
+    }
+    let orient_sign = if area2 >= 0.0 { 1.0f32 } else { -1.0f32 };
+
+    let mut out = Vec::with_capacity(n + 1);
+    let miter_limit = delta.abs() * 2.2;
+    for i in 0..n {
+        let prev = core[(i + n - 1) % n];
+        let curr = core[i];
+        let next = core[(i + 1) % n];
+
+        let e1x = curr[0] - prev[0];
+        let e1y = curr[1] - prev[1];
+        let l1 = e1x.hypot(e1y);
+        let e2x = next[0] - curr[0];
+        let e2y = next[1] - curr[1];
+        let l2 = e2x.hypot(e2y);
+        if l1 < 1e-5 || l2 < 1e-5 {
+            out.push(curr);
+            continue;
+        }
+        // Outward unit normals for CCW loop: (ey/l, -ex/l); multiplied by orient_sign
+        let n1x = (e1y / l1) * orient_sign;
+        let n1y = (-e1x / l1) * orient_sign;
+        let n2x = (e2y / l2) * orient_sign;
+        let n2y = (-e2x / l2) * orient_sign;
+
+        let bx = n1x + n2x;
+        let by = n1y + n2y;
+        let blen = bx.hypot(by);
+        if blen < 1e-4 {
+            out.push([curr[0] + n1x * delta, curr[1] + n1y * delta]);
+        } else {
+            let ux = bx / blen;
+            let uy = by / blen;
+            let cos_half = (ux * n1x + uy * n1y).max(0.25);
+            let dist = (delta / cos_half).clamp(-miter_limit, miter_limit);
+            out.push([curr[0] + ux * dist, curr[1] + uy * dist]);
+        }
+    }
+    if let Some(&first) = out.first() {
+        out.push(first);
+    }
+    out
 }
 
 fn build_rounded_rect_loop(cx: f32, cy: f32, w: f32, h: f32, r: f32) -> Vec<[f32; 2]> {
@@ -339,35 +424,61 @@ fn gen_profile(
         CamShapeSource::HoleGrid { .. } => Vec::new(),
     };
 
-    let passes = z_passes_for_op(top_z, op);
-    let bottom_z = passes.last().copied().unwrap_or(top_z - cut_depth);
+    let passes = resolved_passes_for_op(top_z, op);
+    let bottom_z = passes.last().map(|p| p.z).unwrap_or(top_z - cut_depth);
     let tab_z = (bottom_z + op.tab_height.max(0.2)).min(top_z);
+    let side_sign = match op.profile_side {
+        ProfileSide::Outside => 1.0f32,
+        ProfileSide::Inside => -1.0f32,
+        ProfileSide::OnLine => 0.0f32,
+    };
 
     for raw_contour in loops {
         if raw_contour.len() < 2 {
             continue;
         }
-        let oriented = orient_closed_loop(&raw_contour, op.cut_direction);
-        let contour = rotate_closed_loop(&oriented, op.entry_position);
+        // Apply base tool-radius offset for polyline shapes (Rect/Circle already offset above)
+        let base_contour = if matches!(op.shape, CamShapeSource::Polylines { .. }) && offset.abs() > 1e-4 {
+            offset_closed_loop(&raw_contour, offset)
+        } else {
+            raw_contour
+        };
+        let oriented = orient_closed_loop(&base_contour, op.cut_direction);
+        let base_oriented = rotate_closed_loop(&oriented, op.entry_position);
         preview.push(CamPreviewPolyline {
             op_id: op.id.clone(),
             is_rapid: false,
-            points: contour.clone(),
+            points: base_oriented.clone(),
         });
 
-        let total_len = polyline_length(&contour).max(1e-3);
-        let use_tabs = op.tab_count > 0 && total_len > op.tab_width * 2.0;
-
-        let start = contour[0];
-        let next = contour[1];
+        let mut prev_z = top_z - op.start_depth.max(0.0);
+        let start0 = base_oriented[0];
         commands.push(MotionCmd::Rapid {
-            x: start[0],
-            y: start[1],
+            x: start0[0],
+            y: start0[1],
             z: safe_z,
         });
 
-        let mut prev_z = top_z;
-        for &z in &passes {
+        for pass in &passes {
+            let z = pass.z;
+            let extra_delta = if pass.radial_offset.abs() > 1e-4 {
+                pass.radial_offset * if side_sign != 0.0 { side_sign } else { 1.0 }
+            } else {
+                0.0
+            };
+            let contour = if extra_delta.abs() > 1e-4 {
+                offset_closed_loop(&base_oriented, extra_delta)
+            } else {
+                base_oriented.clone()
+            };
+            if contour.len() < 2 {
+                continue;
+            }
+            let total_len = polyline_length(&contour).max(1e-3);
+            let use_tabs = op.tab_count > 0 && total_len > op.tab_width * 2.0;
+            let start = contour[0];
+            let next = contour[1];
+
             emit_entry_descent(
                 op.entry_mode,
                 start,
@@ -426,7 +537,7 @@ fn gen_profile(
             }
         }
 
-        if let Some(&last) = contour.last() {
+        if let Some(&last) = base_oriented.last() {
             commands.push(MotionCmd::Rapid {
                 x: last[0],
                 y: last[1],

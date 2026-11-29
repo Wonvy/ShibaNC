@@ -86,6 +86,7 @@ import {
   arrayLayerPaths,
   autoCloseAndJoinPaths,
   distributeLayerPaths,
+  removeDuplicateLayerPaths,
 } from "./cam/vectorTools";
 import { useI18n } from "./i18n/I18nContext";
 import {
@@ -2338,6 +2339,126 @@ export const App: React.FC = () => {
     [camSelectedPathKeys, showToast]
   );
 
+  const handleCamSaveProject = useCallback(() => {
+    const payload = {
+      version: 1,
+      xyOrigin: camXyOrigin,
+      zDatum: camZDatum,
+      project: camProject,
+    };
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const fileName = `${(camProject.project_name || "untitled").replace(/[^\w\u4e00-\u9fa5.-]+/g, "_")}.shibanc`;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(tRef.current("cam.project.saved", { file: fileName }));
+  }, [camProject, camXyOrigin, camZDatum, showToast]);
+
+  const handleCamLoadProject = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as {
+          project?: CamProject;
+          xyOrigin?: "center" | "corner";
+          zDatum?: "top" | "bottom";
+        };
+        if (!parsed?.project || !Array.isArray(parsed.project.layers)) {
+          throw new Error("Invalid .shibanc project file");
+        }
+        setCamProject(parsed.project);
+        if (parsed.xyOrigin) setCamXyOrigin(parsed.xyOrigin);
+        if (parsed.zDatum) setCamZDatum(parsed.zDatum);
+        setCamSelectedPathKeys([]);
+        setCamSelectedOpId(parsed.project.operations[0]?.id ?? "");
+        setCamSelectedLayerId(parsed.project.layers[0]?.id ?? "");
+        setCamResult(null);
+        showToast(tRef.current("cam.project.loaded", { file: file.name }));
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast]
+  );
+
+  const handleCamRemoveDuplicates = useCallback(() => {
+    setCamProject((prev) => {
+      const { layers: nextLayers, removedCount } = removeDuplicateLayerPaths(prev.layers, 0.05);
+      if (removedCount === 0) {
+        showToast(tRef.current("cam.overkill.none"));
+        return prev;
+      }
+      pushCamUndo(prev);
+      setCamSelectedPathKeys([]);
+      showToast(tRef.current("cam.overkill.removed", { count: removedCount }));
+      return { ...prev, layers: nextLayers };
+    });
+  }, [pushCamUndo, showToast]);
+
+  const handleCamSetSelectedBounds = useCallback(
+    (keys: string[], target: { x?: number; y?: number; w?: number; h?: number }) => {
+      if (keys.length === 0) return;
+      setCamProject((prev) => {
+        const byLayer = new Map<string, Set<number>>();
+        let minX = Infinity,
+          maxX = -Infinity,
+          minY = Infinity,
+          maxY = -Infinity;
+        for (const k of keys) {
+          const [lid, idxStr] = k.split("::");
+          const idx = parseInt(idxStr, 10);
+          if (!Number.isFinite(idx)) continue;
+          const layer = prev.layers.find((l) => l.id === lid);
+          if (!layer || layer.locked || !layer.paths[idx]) continue;
+          const set = byLayer.get(lid) ?? new Set<number>();
+          set.add(idx);
+          byLayer.set(lid, set);
+          for (const [px, py] of layer.paths[idx]) {
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+        }
+        if (!Number.isFinite(minX)) return prev;
+        const curW = Math.max(maxX - minX, 1e-4);
+        const curH = Math.max(maxY - minY, 1e-4);
+        const sx = target.w !== undefined && target.w > 0.05 ? target.w / curW : 1;
+        const sy = target.h !== undefined && target.h > 0.05 ? target.h / curH : 1;
+        const nextMinX = target.x !== undefined ? target.x : minX;
+        const nextMinY = target.y !== undefined ? target.y : minY;
+
+        pushCamUndo(prev);
+        return {
+          ...prev,
+          layers: prev.layers.map((l) => {
+            const idxs = byLayer.get(l.id);
+            if (!idxs || l.locked) return l;
+            return {
+              ...l,
+              paths: l.paths.map((p, pi) =>
+                idxs.has(pi)
+                  ? p.map(
+                      ([px, py]) =>
+                        [
+                          Number((nextMinX + (px - minX) * sx).toFixed(3)),
+                          Number((nextMinY + (py - minY) * sy).toFixed(3)),
+                        ] as [number, number]
+                    )
+                  : p
+              ),
+            };
+          }),
+        };
+      });
+    },
+    [pushCamUndo]
+  );
+
   const handleCamMoveSelectedPathsToLayer = useCallback(
     (keys: string[], toLayerId: string) => {
       if (keys.length === 0) return;
@@ -3927,6 +4048,8 @@ export const App: React.FC = () => {
             onChangePostPreset={(preset: PostPreset) =>
               setCamProject((p) => ({ ...p, post_preset: preset }))
             }
+            onSaveProject={handleCamSaveProject}
+            onLoadProject={(f) => void handleCamLoadProject(f)}
             onChangeStock={(nextStock) =>
               setCamProject((p) => ({ ...p, stock: nextStock }))
             }
@@ -4399,6 +4522,8 @@ export const App: React.FC = () => {
                 onDistributeSelectedLayer={handleCamDistributeSelectedLayer}
                 onArraySelectedLayer={handleCamArraySelectedLayer}
                 onAutoCloseOpenPaths={handleCamAutoCloseOpenPaths}
+                onRemoveDuplicates={handleCamRemoveDuplicates}
+                onSetSelectedBounds={handleCamSetSelectedBounds}
                 onUndo={handleCamUndo}
               />
               {camViewMode === "2d" && toast && (

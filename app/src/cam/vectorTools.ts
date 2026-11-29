@@ -635,10 +635,19 @@ export interface AutoCadArcInfo {
   samplePt: [number, number];
 }
 
+export interface AutoCadHitEdge {
+  a: [number, number];
+  b: [number, number];
+  len: number;
+  /** Unit normal pointing away from cursor so dotted extension lines project outward */
+  outDir: [number, number];
+}
+
 export interface AutoCadQuickMeasure {
   hSpan: { x1: number; x2: number; y: number; dist: number } | null;
   vSpan: { y1: number; y2: number; x: number; dist: number } | null;
   perpSpan: { p1: [number, number]; p2: [number, number]; dist: number } | null;
+  hitEdges: AutoCadHitEdge[];
   cornerAngles: AutoCadCornerAngle[];
   arcInfo: AutoCadArcInfo | null;
   hoverSeg: {
@@ -943,6 +952,32 @@ export function computeAutoCadQuickMeasure(
     arcInfo = fitArcAroundSegment(nearestSeg.seg.pts, nearestSeg.seg.segIdx);
   }
 
+  // 3.5. Collect exterior edge length callouts for the segments hit by the 4 rays (like AutoCAD dotted 447.5 / 137)
+  const hitEdges: AutoCadHitEdge[] = [];
+  const seenEdge = new Set<string>();
+  const rayHitSegs = [bestLeft?.seg, bestUp?.seg, bestRight?.seg, bestDown?.seg];
+  for (const s of rayHitSegs) {
+    if (!s || s.isStock) continue;
+    const len = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]);
+    if (len < 1.0) continue;
+    const ek = `${s.a[0].toFixed(1)},${s.a[1].toFixed(1)}-${s.b[0].toFixed(1)},${s.b[1].toFixed(1)}`;
+    if (seenEdge.has(ek)) continue;
+    seenEdge.add(ek);
+    // Outward normal pointing away from cursor (wx, wy)
+    const ex = (s.b[0] - s.a[0]) / len;
+    const ey = (s.b[1] - s.a[1]) / len;
+    let nx = -ey;
+    let ny = ex;
+    const mx = (s.a[0] + s.b[0]) * 0.5;
+    const my = (s.a[1] + s.b[1]) * 0.5;
+    if ((mx - wx) * nx + (my - wy) * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    hitEdges.push({ a: s.a, b: s.b, len, outDir: [nx, ny] });
+    if (hitEdges.length >= 2) break;
+  }
+
   // 4. Corner angles at nearby vertices of hit segments (skip if hovering a smooth arc)
   const cornerAngles: AutoCadCornerAngle[] = [];
   if (!arcInfo) {
@@ -1000,5 +1035,70 @@ export function computeAutoCadQuickMeasure(
     cornerAngles.splice(4);
   }
 
-  return { hSpan, vSpan, perpSpan, cornerAngles, arcInfo, hoverSeg };
+  return { hSpan, vSpan, perpSpan, hitEdges, cornerAngles, arcInfo, hoverSeg };
+}
+
+/**
+ * CAD "Overkill" — remove exact / near-identical duplicate overlapping polylines
+ * (direction-invariant and rotation-invariant for closed loops) across visible unlocked layers.
+ */
+export function removeDuplicateLayerPaths(
+  layers: CamLayer[],
+  tolMm = 0.05
+): { layers: CamLayer[]; removedCount: number } {
+  const quant = (v: number) => Math.round(v / Math.max(tolMm, 0.005));
+  const canonicalKey = (pts: [number, number][]): string => {
+    if (pts.length < 2) return "";
+    const closed = isPolylineClosed(pts, tolMm * 2);
+    const core = closed ? pts.slice(0, -1) : pts;
+    const encode = (arr: [number, number][]) =>
+      arr.map(([x, y]) => `${quant(x)},${quant(y)}`).join(";");
+
+    if (!closed) {
+      const fwd = encode(core);
+      const rev = encode([...core].reverse());
+      return fwd < rev ? `O:${fwd}` : `O:${rev}`;
+    }
+    // Find lexicographically smallest vertex index so rotated closed loops match
+    let minIdx = 0;
+    for (let i = 1; i < core.length; i++) {
+      const qx = quant(core[i][0]);
+      const qy = quant(core[i][1]);
+      const mx = quant(core[minIdx][0]);
+      const my = quant(core[minIdx][1]);
+      if (qx < mx || (qx === mx && qy < my)) minIdx = i;
+    }
+    const rotFwd = [...core.slice(minIdx), ...core.slice(0, minIdx)];
+    const rotRev = [rotFwd[0], ...rotFwd.slice(1).reverse()];
+    const fwd = encode(rotFwd);
+    const rev = encode(rotRev);
+    return fwd < rev ? `C:${fwd}` : `C:${rev}`;
+  };
+
+  const seen = new Set<string>();
+  let removedCount = 0;
+  const nextLayers = layers.map((layer) => {
+    if (!layer.visible || layer.locked || layer.paths.length === 0) return layer;
+    const keptPaths: [number, number][][] = [];
+    const keptGroups: (string | null)[] = [];
+    for (let pi = 0; pi < layer.paths.length; pi++) {
+      const p = layer.paths[pi];
+      const key = canonicalKey(p);
+      if (key && seen.has(key)) {
+        removedCount++;
+        continue;
+      }
+      if (key) seen.add(key);
+      keptPaths.push(p);
+      keptGroups.push(layer.pathGroups?.[pi] ?? null);
+    }
+    if (keptPaths.length === layer.paths.length) return layer;
+    return {
+      ...layer,
+      paths: keptPaths,
+      pathGroups: layer.pathGroups ? keptGroups : undefined,
+    };
+  });
+
+  return { layers: nextLayers, removedCount };
 }
